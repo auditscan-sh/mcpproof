@@ -1,4 +1,5 @@
-// Command mcpproof relays MCP stdio traffic and reports version information.
+// Command mcpproof pins MCP server manifests, relays MCP stdio traffic, and
+// reports version information.
 package main
 
 import (
@@ -36,6 +37,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	switch args[0] {
+	case "lock":
+		return runLock(args[1:], stdin, stdout, stderr)
+	case "verify":
+		return runVerify(args[1:], stdin, stdout, stderr)
+	case "diff":
+		return runDiff(args[1:], stdin, stdout, stderr)
+	case "import":
+		return runImport(args[1:], stdin, stdout, stderr)
 	case "wrap":
 		return runWrap(args[1:], stdin, stdout, stderr)
 	case "version":
@@ -107,6 +116,14 @@ func runHelp(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	switch args[0] {
+	case "lock":
+		writeLockUsage(stdout)
+	case "verify":
+		writeVerifyUsage(stdout)
+	case "diff":
+		writeDiffUsage(stdout)
+	case "import":
+		writeImportUsage(stdout)
 	case "wrap":
 		writeWrapUsage(stdout)
 	case "version":
@@ -212,6 +229,10 @@ func writeUsage(w io.Writer) {
 	fmt.Fprint(w, `usage: mcpproof <command> [args...]
 
 Commands:
+  lock      Pin a live server's manifest in the lock file with approval
+  verify    Check lock integrity and compare a locked server with a live one
+  diff      Report drift between a locked server and a live one
+  import    Import a server entry from a supported snapshot
   wrap      Relay an MCP stdio server
   version   Print version information
   help      Show help for a command
