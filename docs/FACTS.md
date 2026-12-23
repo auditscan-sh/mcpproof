@@ -1,6 +1,6 @@
 # Decision facts and labels, v1 (draft)
 
-Status: draft specification. Enforcement is not implemented yet. This document defines the label model, extraction rules, and normalized decision facts that the policy evaluator consumes and that replay reads. Existing artifact names follow `schemas/`. The facts schema name `mcpproof/facts/v1` is proposed and has no schema file yet.
+Status: draft specification, with the tools/call and manifest-response subset implemented in the gate. The gate implements tools/call argument extraction, tool-name inspection, the session trust watermark, registered-value matching, fact recording, and manifest drift checks. Resource, prompt, sampling, and elicitation payloads currently only raise the trust watermark. This document defines the label model, extraction rules, and normalized decision facts that the policy evaluator consumes and that replay reads. Existing artifact names follow `schemas/`. The facts schema name `mcpproof/facts/v1` is proposed and has no schema file yet.
 
 Normative words MUST, MUST NOT, SHOULD, and MAY are used in the usual specification sense. Draft requirements may change before the v1.0 freeze.
 

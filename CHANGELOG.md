@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Stdio policy gate: `wrap --policy` with observe mode, enforce mode, manifest identity drift on `initialize`, `tools/list` drift, unknown-tool denial, registered-value egress detection, untrusted-to-privileged approval flow, interactive declassification of secret egress, failure-closed ledger append (`LEDGER_UNAVAILABLE`).
+- Normalized decision facts (`mcpproof/facts/v1`), registered value registry with opaque refs and keyed commitments, local policy v1 parser/evaluator, and policy/registry fixture examples.
+- Ed25519/DSSE receipts with SHA-256 chain, `verify-receipt` CLI, and decision log with fsynced WAL appends.
+- Design records: ADR 0007 for registry digest auto-binding and built-in rule bounds.
+
 ## v0.1.0-alpha - 2026-12-23
 
 First public pre-alpha.

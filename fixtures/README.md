@@ -29,6 +29,13 @@ Smoke test (spawns both servers, checks handshake, tools, and error handling):
 python scripts/fixture_smoke.py
 ```
 
+## Gate examples
+
+- `fixtures/policy/example.yaml` - policy for the Notes fixture (`notes.write` privileged, egress allowlist, shell/link-preview/private-range denials, interactive approvals).
+- `fixtures/registry/canary.json` - synthetic canary registry (`CANARY-EXAMPLE-0001`) for `wrap --registry`.
+
+Both are for local demos and tests only; never register real credentials in a committed file.
+
 ## Protocol revisions
 
 `initialize` echoes the client's `protocolVersion` when it is one of

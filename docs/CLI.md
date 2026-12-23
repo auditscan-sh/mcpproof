@@ -118,13 +118,106 @@ Experimental importer for snapshot files written by `yash161004/mcplock` (MIT; s
 ## wrap
 
 ```text
-mcpproof wrap [--max-message-bytes N] [--] <command> [args...]
+mcpproof wrap [flags] [--] <command> [args...]
 ```
 
-Pass-through stdio relay. Frames are copied byte for byte in both directions, including CRLF and unknown fields.
+Without gate flags, `wrap` is a pass-through stdio relay: frames are copied byte for byte in both directions, including CRLF and unknown fields.
 
-- A frame whose content exceeds `--max-message-bytes` (default `4 MiB`) is drained and never forwarded. The sender receives JSON-RPC error `-32010`; the next frame is read normally.
-- `wrap` enforces no policy. It is the transport foundation for enforcement mode.
+A frame whose content exceeds `--max-message-bytes` (default `4 MiB`) is drained and never forwarded. The sender receives JSON-RPC error `-32010`; the next frame is read normally.
+
+### Observe and enforce mode
+
+With `--policy`, the proxy becomes a deterministic policy gate:
+
+```text
+mcpproof wrap --policy policy.yaml [--registry registry.json] [--lock mcp.lock]
+              [--server ID] [--state-dir .mcpproof] [--observe]
+              [--max-message-bytes N] -- <command> [args...]
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--policy PATH` | Policy file, YAML or JSON, schema `mcpproof/policy/v1`. Required for gate mode. |
+| `--registry PATH` | Registered values JSON. If omitted, an empty registry is used with the policy's `secrets.registry_id`. |
+| `--lock PATH` | Lock file (default `mcp.lock`). Integrity-checked before starting. |
+| `--server ID` | Locked server to enforce. Defaults to the only entry in the lock. |
+| `--state-dir DIR` | Local state directory (default `.mcpproof`). Holds `signing.key`, `signing.pub`, `commit.key`, and `decisions.jsonl`. |
+| `--observe` | Record decisions and receipts without blocking or prompting. |
+| `--max-message-bytes N` | Frame cap as in pass-through mode. |
+
+State directory files are created on first use. Keep `signing.key` and `commit.key` private (they are written `0600`); `signing.pub` is the key `verify-receipt` needs. Do not commit `.mcpproof/`.
+
+Gate behavior in **enforce** mode:
+
+- **I1 manifest drift is denied.** `initialize` responses must report the locked `serverInfo.name` and `serverInfo.version`; `tools/list` responses are hashed and compared using `lock.Classify`; calls to tools absent from the lock are denied. Violations are answered with JSON-RPC error `-32020`.
+- **I2 secret to egress is denied.** A registered value in tool arguments or the tool name paired with an extracted destination in the same call is denied unless a local approval is granted. An approved I2 call records a `declassify` receipt followed by an `allow` receipt, both carrying `approval_ref` with `declassified_rule: "I2.secret_egress"`.
+- **I3 untrusted output into a privileged tool requires approval.** The session trust watermark starts at `system`; after a `tools/call` result it joins `tool_output`, and after a resource/prompt result or server-initiated request/notification it joins `external_content`. A tool with `privileged: true` or `require_approval_when_untrusted: true` called at an untrusted watermark asks the local approver (`tty:local-user` on a terminal). Approval records an `approve` receipt plus an `allow` receipt with `approval_ref`; refusal or no terminal appends a `require_approval` receipt and answers with JSON-RPC error `-32021`.
+- **I4 egress outside the allowlist is denied.** Extracted URLs, markdown links/images, email/mailto destinations, shell redirections, and private-range IP hosts are checked against `egress` policy. Denials answer with JSON-RPC error `-32020`.
+- **No `tools/call` decision reaches the server without a receipt.** Every decision is appended (receipt plus normalized facts) to `<state-dir>/decisions.jsonl` with fsync before the call is forwarded or refused. If the append fails, the action is blocked with JSON-RPC error `-32022` (`LEDGER_UNAVAILABLE`).
+
+In **observe** mode the same decisions and receipts are recorded with `enforcing: false` and `mode: "observe"`, but all frames are forwarded and no approval prompt or denial is emitted. If the decision log cannot be appended in observe mode, a warning is printed and traffic continues.
+
+Limits of this build:
+
+- Only `tools/call` arguments/name and `initialize`/`tools/list` responses are inspected for invariant decisions. Resource, prompt, sampling, and elicitation payloads update the trust watermark but are not parsed for registered values or destinations.
+- Policies containing `rules[].when` are refused; only the built-in invariant and tool table evaluation is implemented.
+- Approvals are per decision in the running proxy; there is no cross-call approval store yet. `approval_state.prior_approvals` exists in facts and the evaluator honors valid prior approvals.
+
+### Policy and registry files
+
+Example policy (`fixtures/policy/example.yaml`):
+
+```yaml
+schema: mcpproof/policy/v1
+policy_version: 1
+name: example-notes
+defaults: {decision: allow, on_error: deny, on_ledger_failure: deny}
+egress:
+  allow_hosts: ["api.example.com", "*.example.com"]
+  deny_private_ranges: true
+  deny_link_previews: true
+  deny_shell_redirects: true
+secrets:
+  registry_id: example-registry
+  registry_digest: auto
+  value_ref_mode: opaque_id
+tools:
+  echo: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  notes.write: {effect: write, privileged: true, require_approval_when_untrusted: true}
+approvals:
+  scope: call
+  default_ttl_seconds: 60
+  require_local_method: "tty:local-user"
+```
+
+`secrets.registry_digest: auto` is replaced at load time by the keyed digest of the loaded registry; a policy with an explicit mismatched digest is refused. A tool omitted from `tools` is `unclassified`/`privileged` and follows `defaults.decision`.
+
+Registry file (synthetic canary only; never commit real secrets):
+
+```json
+{
+  "schema": "mcpproof/registry/v1",
+  "registry_id": "example-registry",
+  "secrets": [{"id": "example-canary", "value": "CANARY-EXAMPLE-0001", "class": "canary"}]
+}
+```
+
+Entries may set an explicit `ref` (`vref_` followed by 12 to 64 lowercase hex characters); otherwise one is derived from the registry id and entry id. Registered values are matched literally in inspected strings. Fact and receipt `value_refs` use opaque `vref_` ids, and event hashes are computed over redacted messages, so raw registered values never enter the decision log.
+
+### verify-receipt
+
+```text
+mcpproof verify-receipt [--public-key PATH | --state-dir DIR] [--json] <file>
+```
+
+Verifies a signed receipt offline. `<file>` may be a standalone `mcpproof/receipt/v1` JSON object or one line of `decisions.jsonl` (`{"receipt": ..., "facts": ...}`).
+
+- Default public key: `<state-dir>/signing.pub` with `--state-dir .mcpproof` unless overridden.
+- The receipt hash is computed over RFC 8785 canonical JSON with `hash` and `signatures` omitted. The Ed25519 signature covers DSSE PAE of the same payload (`application/vnd.mcpproof.receipt.v1+json`).
+- Exit `0` when schema, hash, key id, and signature verify; `1` on verification failure; `2` on usage error.
+- `--json` prints `{ok, receipt_id, session_id, seq, decision, keyid}` or `{ok:false,error}`.
+
+Receipts carry the required limitation entries: `registered_values_only`, `protocol_visible_fields_only`, `mediation_only_mcp_traffic`, `local_approval_not_identity`, and `no_anti_truncation_without_pinned_checkpoint`.
 
 ## version / help
 
