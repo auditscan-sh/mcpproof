@@ -25,6 +25,8 @@ jobs:
         run: python scripts/validate_schemas.py
       - name: Smoke test fixture servers
         run: python scripts/fixture_smoke.py
+      - name: Test AuditScan adapter
+        run: python adapters/auditscan/test_adapter.py
 
   go:
     runs-on: ubuntu-latest
@@ -48,5 +50,7 @@ jobs:
         run: go test -race ./...
       - name: Build
         run: go build ./...
+      - name: Run evaluation corpus
+        run: go run ./cmd/mcpproof eval --json > /dev/null
       - name: Fuzz smoke
         run: go test ./internal/wire -run=^$ -fuzz=FuzzReadFrame -fuzztime=8s

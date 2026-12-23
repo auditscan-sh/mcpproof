@@ -260,6 +260,22 @@ Recomputes every decision offline from the recorded facts:
 
 Replay proves that decisions follow from the recorded normalized facts under the pinned policy and registry. It does not prove that extraction from raw MCP traffic was correct; raw transcripts are not stored.
 
+## analyze
+
+```text
+mcpproof analyze [flags] <artifact-dir> [-- <external-command> [args...]]
+```
+
+Runs an optional analyzer and writes `mcpproof-analyzer/v1` JSON (`--json` or `--out PATH`). `--analyzer` selects `builtin` (default), `semgrep`, or `external`. Semgrep uses `--semgrep-config` (default `auto`). External commands receive the analyzer input JSON on stdin. Evidence grades are `advisory` or `review_only`; analyzer failure yields `status: "failed"` and exit `1`, recorded as `analyzer_failure` and never treated as a pass or an allow. `adapters/auditscan/` is a separate external adapter implementing the same contract with the account-free `attest`/`verify` path and pinned producer keys only.
+
+## eval
+
+```text
+mcpproof eval [--out RESULTS.md] [--raw-dir DIR] [--json]
+```
+
+Runs the embedded 23-case corpus (`eval/corpus/v1.json`) through fresh in-process gates, verifies every receipt, and reports pass rates plus measured decision-handling latency. `--out` writes `RESULTS.md`; `--raw-dir` writes deterministic per-case JSON. See `PREREG.md` for the frozen thresholds and `RESULTS.md` for the measured values (including any missed target). Exit `0` only when every case passes with no raw registered-value leaks.
+
 ## version / help
 
 ```text
