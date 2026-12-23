@@ -55,6 +55,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runCheckpoint(args[1:], stdout, stderr)
 	case "replay":
 		return runReplay(args[1:], stdout, stderr)
+	case "analyze":
+		return runAnalyze(args[1:], stdout, stderr)
+	case "eval":
+		return runEval(args[1:], stdout, stderr)
 	case "version":
 		return runVersion(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
@@ -142,6 +146,10 @@ func runHelp(args []string, stdout, stderr io.Writer) int {
 		writeCheckpointUsage(stdout)
 	case "replay":
 		writeReplayUsage(stdout)
+	case "analyze":
+		writeAnalyzeUsage(stdout)
+	case "eval":
+		writeEvalUsage(stdout)
 	case "version":
 		writeVersionUsage(stdout)
 	case "help":
@@ -305,6 +313,8 @@ Commands:
   verify-ledger   Verify the receipt chain and Merkle checkpoint
   checkpoint      Create a signed Merkle checkpoint (pin)
   replay          Recompute decisions from recorded facts
+  analyze         Run an optional advisory analyzer over a server artifact
+  eval            Run the executable evaluation corpus
   version         Print version information
   help            Show help for a command
 
