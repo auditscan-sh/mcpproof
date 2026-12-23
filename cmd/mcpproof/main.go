@@ -49,6 +49,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runWrap(args[1:], stdin, stdout, stderr)
 	case "verify-receipt":
 		return runVerifyReceipt(args[1:], stdout, stderr)
+	case "verify-ledger":
+		return runVerifyLedger(args[1:], stdout, stderr)
+	case "checkpoint":
+		return runCheckpoint(args[1:], stdout, stderr)
+	case "replay":
+		return runReplay(args[1:], stdout, stderr)
 	case "version":
 		return runVersion(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
@@ -130,6 +136,12 @@ func runHelp(args []string, stdout, stderr io.Writer) int {
 		writeWrapUsage(stdout)
 	case "verify-receipt":
 		writeVerifyReceiptUsage(stdout)
+	case "verify-ledger":
+		writeVerifyLedgerUsage(stdout)
+	case "checkpoint":
+		writeCheckpointUsage(stdout)
+	case "replay":
+		writeReplayUsage(stdout)
 	case "version":
 		writeVersionUsage(stdout)
 	case "help":
@@ -290,6 +302,9 @@ Commands:
   import          Import a server entry from a supported snapshot
   wrap            Relay an MCP stdio server, optionally with policy enforcement
   verify-receipt  Verify a signed receipt offline
+  verify-ledger   Verify the receipt chain and Merkle checkpoint
+  checkpoint      Create a signed Merkle checkpoint (pin)
+  replay          Recompute decisions from recorded facts
   version         Print version information
   help            Show help for a command
 
