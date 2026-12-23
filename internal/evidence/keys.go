@@ -122,6 +122,21 @@ func LoadPublicKeyFile(path string) (ed25519.PublicKey, error) {
 	return ParsePublicKeyPEM(data)
 }
 
+// LoadCommitmentKey reads an existing per-install commitment key from
+// dir/commit.key without creating one.
+func LoadCommitmentKey(dir string) ([]byte, error) {
+	path := filepath.Join(dir, CommitmentKeyFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("evidence: read %s: %w", path, err)
+	}
+	key, err := hex.DecodeString(strings.TrimSpace(string(data)))
+	if err != nil || len(key) != 32 {
+		return nil, fmt.Errorf("evidence: %s is not a valid 64-hex commitment key", path)
+	}
+	return key, nil
+}
+
 // LoadOrCreateCommitmentKey loads the per-install HMAC commitment key from
 // dir/commit.key, generating a random 32-byte key if missing.
 func LoadOrCreateCommitmentKey(dir string) ([]byte, error) {

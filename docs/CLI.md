@@ -217,7 +217,48 @@ Verifies a signed receipt offline. `<file>` may be a standalone `mcpproof/receip
 - Exit `0` when schema, hash, key id, and signature verify; `1` on verification failure; `2` on usage error.
 - `--json` prints `{ok, receipt_id, session_id, seq, decision, keyid}` or `{ok:false,error}`.
 
-Receipts carry the required limitation entries: `registered_values_only`, `protocol_visible_fields_only`, `mediation_only_mcp_traffic`, `local_approval_not_identity`, and `no_anti_truncation_without_pinned_checkpoint`.
+Receipts carry the required limitation entries: `registered_values_only`, `protocol_visible_fields_only`, `mediation_only_mcp_traffic`, `local_approval_not_identity`, and `no_anti_truncation_without_pinned_checkpoint`. The receipt `event_hash` is the canonical digest of the recorded facts entry, binding the signed receipt to that facts document (ADR 0008).
+
+### verify-ledger
+
+```text
+mcpproof verify-ledger [--state-dir DIR] [--ledger PATH] [--public-key PATH]
+                       [--pinned-checkpoint PATH] [--json]
+```
+
+Verifies the decision log offline:
+
+- loads entries from `<state-dir>/decisions.jsonl` (or `--ledger`);
+- verifies every receipt signature, contiguous `seq` starting at 1, and `prev_hash` links;
+- computes the RFC 9162-shape Merkle root over receipt hashes (`SHA-256(0x00 || receipt_hash)` leaves; `SHA-256(0x01 || left || right)` nodes);
+- with `--pinned-checkpoint`, verifies the checkpoint signature and compares the root of the first `pinned.size` entries with `pinned.root_hash`. A ledger shorter than the pin fails as truncated; a mismatched prefix fails as rollback/rewritten.
+
+Without a pinned checkpoint the result carries `limitations: ["no_anti_truncation_without_pinned_checkpoint"]`. Exit `0` when verification passes, `1` otherwise.
+
+### checkpoint pin
+
+```text
+mcpproof checkpoint pin --state-dir DIR --out FILE [--ledger PATH] [--json]
+```
+
+Signs a `mcpproof/checkpoint/v1` Merkle checkpoint for the current log with the local Ed25519 signer. The signature covers DSSE PAE (`application/vnd.mcpproof.checkpoint.v1+json`) of the canonical checkpoint payload (`schema`, `size`, `root_hash`, `timestamp`, `keyid`). Store the pinned file outside the ledger's write scope; it is what makes later truncation or prefix rewrites detectable. `--out` is required and the file is written atomically.
+
+### replay
+
+```text
+mcpproof replay --state-dir DIR --policy PATH [--registry PATH]
+                [--ledger PATH] [--public-key PATH] [--json]
+```
+
+Recomputes every decision offline from the recorded facts:
+
+1. Verifies the ledger (receipt signatures, sequence, `prev_hash` chain).
+2. Loads the policy and registry, binds the registry digest, and computes the policy digest.
+3. For each entry, checks that receipt and facts digests match the loaded policy/registry, checks `event_hash` against the canonical facts digest, then re-evaluates the facts with the deterministic policy evaluator.
+4. Compares the recomputed decision and matched rules with the receipt. `approve` and `declassify` entries are approval events; an `allow` backed by `approval_ref` matches only when an earlier event in the same ledger has the same approval id and the policy method and clock window validate.
+5. Reports `match`, `event`, `mismatch`, or `unverifiable` per entry. Exit `0` only when all entries match or are valid events.
+
+Replay proves that decisions follow from the recorded normalized facts under the pinned policy and registry. It does not prove that extraction from raw MCP traffic was correct; raw transcripts are not stored.
 
 ## version / help
 

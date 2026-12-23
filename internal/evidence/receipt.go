@@ -223,6 +223,18 @@ func ParseReceipt(data []byte) (*Receipt, error) {
 	return &r, nil
 }
 
+// FactsEventHash returns the 64-char hex SHA-256 digest of RFC 8785 canonical
+// JSON for a recorded facts document. Receipts carry it as event_hash so the
+// facts log entry is bound to the signed receipt.
+func FactsEventHash(rawFacts []byte) (string, error) {
+	canonical, err := jcs.CanonicalizeJSON(rawFacts)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // VerifyReceiptData parses and verifies a receipt document.
 func VerifyReceiptData(data []byte, pub ed25519.PublicKey) (*Receipt, error) {
 	r, err := ParseReceipt(data)

@@ -11,6 +11,7 @@ Draft v1 JSON Schema (draft 2020-12) contracts for MCPProof artifacts and local 
 | `mcpproof/policy/v1` | `policy-v1.schema.json` | Local policy: defaults, egress, secret registry refs, per-tool effects, approvals, optional rule list. |
 | `mcpproof/receipt/v1` | `receipt-v1.schema.json` | Signed decision record: redacted event hash, decision, matched rules, input digests, label summary, value refs, egress extractions, limitations, signatures. |
 | `mcpproof/ledger/v1` | `ledger-v1.schema.json` | Ledger segment and checkpoint bundle for offline verification: RFC 9162-shape signed tree head, entries, optional pinned checkpoint. |
+| `mcpproof/checkpoint/v1` | `checkpoint-v1.schema.json` | Signed Merkle tree head emitted by `checkpoint pin` and checked by `verify-ledger --pinned-checkpoint`. |
 | `mcpproof-analyzer/v1` | `analyzer-v1.schema.json` | Analyzer input and output contract; evidence is advisory or review-only. |
 
 ## Stability
@@ -47,4 +48,5 @@ When no pinned checkpoint applies, receipts also list `no_anti_truncation_withou
 | `examples/policy.json` | `policy-v1.schema.json` |
 | `examples/receipt.json` | `receipt-v1.schema.json` |
 | `examples/ledger.json` | `ledger-v1.schema.json` |
+| `examples/checkpoint.json` | `checkpoint-v1.schema.json` |
 | `examples/analyzer-output.json` | `analyzer-v1.schema.json` (`$defs/output`) |

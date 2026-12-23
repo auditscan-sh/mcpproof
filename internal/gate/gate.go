@@ -5,7 +5,6 @@ package gate
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -329,9 +328,13 @@ func (g *Gate) handleToolCallLocked(frame []byte, msg *wire.Message, idKey strin
 	}
 
 	outcome := policy.Evaluate(g.policy, f)
-	eventHash, err := g.eventHash(frame)
+	factsJSON, err := json.Marshal(f)
 	if err != nil {
-		eventHash = rawSHA256(frame)
+		return Action{}, err
+	}
+	eventHash, err := evidence.FactsEventHash(factsJSON)
+	if err != nil {
+		return Action{}, err
 	}
 	labels := facts.LabelsSummary{Trust: callTrust, SensitivityClasses: classes}
 
@@ -372,10 +375,6 @@ func (g *Gate) handleToolCallLocked(frame []byte, msg *wire.Message, idKey strin
 
 	appendReceipt := func(decision string, approval *evidence.ApprovalRef) (*evidence.Receipt, error) {
 		r, err := makeReceipt(decision, approval)
-		if err != nil {
-			return nil, err
-		}
-		factsJSON, err := json.Marshal(f)
 		if err != nil {
 			return nil, err
 		}
@@ -648,9 +647,13 @@ func (g *Gate) denyEventLocked(frame []byte, msg *wire.Message, operation string
 		ManifestDigest:     g.manifestDigest,
 	}
 	outcome := policy.Evaluate(g.policy, f)
-	eventHash, err := g.eventHash(frame)
+	factsJSON, err := json.Marshal(f)
 	if err != nil {
-		eventHash = rawSHA256(frame)
+		return Action{}, err
+	}
+	eventHash, err := evidence.FactsEventHash(factsJSON)
+	if err != nil {
+		return Action{}, err
 	}
 	seq, prev := g.log.NextState()
 	rid, err := randomReceiptID()
@@ -680,10 +683,6 @@ func (g *Gate) denyEventLocked(frame []byte, msg *wire.Message, operation string
 		Mode:              g.mode,
 	}
 	if err := r.Sign(g.signer); err != nil {
-		return Action{}, err
-	}
-	factsJSON, err := json.Marshal(f)
-	if err != nil {
 		return Action{}, err
 	}
 	appendErr := g.log.Append(evidence.DecisionEntry{Receipt: *r, Facts: factsJSON})
@@ -743,46 +742,4 @@ func randomApprovalID() (string, error) {
 		return "", err
 	}
 	return "apr_" + h, nil
-}
-
-func rawSHA256(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
-
-// redactJSON replaces registered raw values in every string of a JSON value.
-func (g *Gate) redactValue(v any) any {
-	switch x := v.(type) {
-	case string:
-		return g.registry.RedactString(x)
-	case []any:
-		out := make([]any, len(x))
-		for i := range x {
-			out[i] = g.redactValue(x[i])
-		}
-		return out
-	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k, val := range x {
-			out[k] = g.redactValue(val)
-		}
-		return out
-	default:
-		return v
-	}
-}
-
-func (g *Gate) eventHash(frame []byte) (string, error) {
-	trimmed := strings.TrimRight(string(frame), "\r\n")
-	var v any
-	if err := json.Unmarshal([]byte(trimmed), &v); err != nil {
-		return rawSHA256(frame), nil
-	}
-	redacted := g.redactValue(v)
-	canonical, err := jcs.Canonicalize(redacted)
-	if err != nil {
-		return rawSHA256(frame), nil
-	}
-	sum := sha256.Sum256(canonical)
-	return hex.EncodeToString(sum[:]), nil
 }

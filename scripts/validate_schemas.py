@@ -23,6 +23,7 @@ CASES = [
     ("policy.json", "policy-v1.schema.json", None),
     ("receipt.json", "receipt-v1.schema.json", None),
     ("ledger.json", "ledger-v1.schema.json", None),
+    ("checkpoint.json", "checkpoint-v1.schema.json", None),
     ("analyzer-output.json", "analyzer-v1.schema.json", "#/$defs/output"),
 ]
 
