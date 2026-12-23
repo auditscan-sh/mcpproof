@@ -16,7 +16,7 @@ Pin what an MCP server exposes. Gate tool calls and egress. Keep signed receipts
 </div>
 
 > [!NOTE]
-> **Pre-alpha.** The stdio audit and gate paths run today: `lock`, `verify`, `diff`, `import`, pass-through `wrap`, an observe/enforce gate for `tools/call` and manifest responses, signed receipts, and offline `verify-receipt`. Still ahead: Merkle ledger checkpoints and pinning, deterministic replay, HTTP transport, analyzer plugins, and resource/prompt content extraction. See [STATUS.md](docs/STATUS.md) for the exact line.
+> **Pre-alpha.** The stdio audit and gate paths run today: `lock`, `verify`, `diff`, `import`, pass-through `wrap`, an observe/enforce gate for `tools/call` and manifest responses, signed receipts bound to recorded facts, a hash-chained decision log, Merkle checkpoints with pinning, offline verification, and deterministic replay. Still ahead: benchmark corpus and `RESULTS.md`, analyzer plugins, the AuditScan adapter, optional HTTP transport and CEL rules, an encrypted raw-transcript store, external review, and the signed `v1.0.0` release. See [STATUS.md](docs/STATUS.md) for the exact line.
 
 <img src="assets/demo.gif" alt="Terminal demo: lock a server, verify it, show drift against another server, reject a tampered lock" width="860">
 
@@ -33,9 +33,9 @@ MCP client ── stdio ──▶ mcpproof ── stdio ──▶ MCP server
                            ├─ policy gate    I1 drift / I2 secret egress /
                            │                 I3 untrusted privileged /
                            │                 I4 egress allowlist            [works, stdio]
-                           ├─ receipts       Ed25519 + DSSE, hash-chained   [works]
-                           ├─ replay         offline decision recomputation [planned]
-                           └─ ledger         Merkle checkpoints + pinning   [planned]
+                           ├─ receipts       Ed25519 + DSSE, facts-bound     [works]
+                           ├─ ledger         Merkle checkpoints + pinning   [works]
+                           └─ replay         offline decision recomputation [works]
 ```
 
 The policy path has no model in it. Records and decisions use normalized facts; registered values never enter receipts or logs in raw form.
@@ -99,7 +99,19 @@ mcpproof verify-receipt --state-dir .mcpproof --json <receipt-file>
 
 `<receipt-file>` can be a receipt JSON object or one log line from `decisions.jsonl`. The verifier checks the receipt hash, key id, and Ed25519 signature over DSSE PAE, entirely offline.
 
-See [docs/CLI.md](docs/CLI.md) for the policy and registry formats, state files, and flags; [docs/FACTS.md](docs/FACTS.md) for extraction and fact semantics; and [docs/adr/](docs/adr/) for the replay, commitment, durability, policy-purity, and checkpoint-pinning decisions.
+Verify the whole ledger, pin a Merkle checkpoint, and replay the decisions:
+
+```sh
+mcpproof verify-ledger --state-dir .mcpproof
+mcpproof checkpoint pin --state-dir .mcpproof --out checkpoint.pin.json
+mcpproof verify-ledger --state-dir .mcpproof --pinned-checkpoint checkpoint.pin.json
+mcpproof replay --state-dir .mcpproof --policy fixtures/policy/example.yaml \
+  --registry fixtures/registry/canary.json
+```
+
+Keep `checkpoint.pin.json` outside the ledger's write scope. With a pinned checkpoint, `verify-ledger` detects truncation and rewritten prefixes; without one it reports `no_anti_truncation_without_pinned_checkpoint`. `replay` checks the facts-to-receipt `event_hash`, re-evaluates each recorded facts document under the pinned policy and registry, and accepts an approval-backed `allow` only with an earlier matching `approve` or `declassify` event inside the policy's method and clock window.
+
+See [docs/CLI.md](docs/CLI.md) for the policy and registry formats, state files, and flags; [docs/FACTS.md](docs/FACTS.md) for extraction and fact semantics; and [docs/adr/](docs/adr/) for the replay, commitment, durability, policy-purity, checkpoint-pinning, and facts-binding decisions.
 
 ## Audit commands
 
@@ -111,6 +123,9 @@ See [docs/CLI.md](docs/CLI.md) for the policy and registry formats, state files,
 | `mcpproof import --format yash-snapshot --input <file>` | Experimental import of a `mcplock` snapshot (MIT, snapshot format v1). Recomputes hashes from the recorded raw fields and marks identity fields with placeholders. |
 | `mcpproof wrap [flags] -- <cmd>` | Without `--policy`: pass-through relay. With `--policy`: observe or enforce the policy gate. Messages over `--max-message-bytes` (default 4 MiB) get JSON-RPC error `-32010`. |
 | `mcpproof verify-receipt [flags] <file>` | Offline verification of a signed receipt or decision-log line. |
+| `mcpproof verify-ledger [flags]` | Verifies receipt signatures, chain, and Merkle root; compares against a pinned checkpoint when given. |
+| `mcpproof checkpoint pin --out <file>` | Signs a Merkle checkpoint of the current decision log for pinning outside the ledger. |
+| `mcpproof replay --policy <yaml> [--registry <json>]` | Recomputes decisions from recorded facts and compares them with signed receipts. |
 | `mcpproof version [--json]`, `mcpproof help [topic]` | Version and help. |
 
 All commands take `--json` where noted in the CLI reference. Exit codes are `0` success, `1` failure or drift (for `verify`), and `2` usage error.
@@ -139,7 +154,8 @@ These are part of the design, not footnotes.
 - **Current gate scope is tools/call and manifest responses.** Resource, prompt, sampling, and elicitation payloads only raise the trust watermark; they are not parsed for registered values or destinations yet. I2/I4 inspect tool arguments and the tool name only.
 - **The watermark is exposure, not dataflow.** Once untrusted output has appeared in a session, later calls in that session carry the label. Influence that crosses sessions or leaves no trace in mediated fields is not tracked.
 - **Local approval is not identity.** An approval record says which local method approved (`tty:local-user`, `--yes`), not which person did it. Approvals are not persisted across calls yet; `approval_state.prior_approvals` is honored when present in facts.
-- **The decision log is a hash chain, not yet a Merkle ledger.** A local signed chain proves integrity and order of entries that are present. Detecting rollback or truncation needs a checkpoint pinned somewhere the ledger's owner cannot rewrite; Merkle checkpoints and replay are planned. External anchoring is out of scope.
+- **The decision log is locally signed, not externally anchored.** A hash chain and Merkle checkpoint prove integrity and order of entries present. Detecting rollback or truncation requires a pinned checkpoint stored outside the ledger's write scope; without one, `verify-ledger` reports `no_anti_truncation_without_pinned_checkpoint`. A key holder can sign a rewritten history. External transparency-log anchoring is out of scope.
+- **Replay proves the decision step, not the extraction step.** `replay` recomputes decisions from recorded, receipt-bound facts under the pinned policy and registry. It does not prove that extraction from raw MCP traffic was correct; raw transcripts are not stored.
 - **Policy `rules[].when` are refused, not ignored.** The built-in evaluator handles invariants and the tool table only; CEL rules are optional later work.
 - **Pass-through `wrap` and report commands enforce nothing.** Only `wrap --policy` enforces, and `--observe` never blocks. Audit-only commands check manifests.
 
@@ -166,7 +182,8 @@ CI runs the same checks plus `go vet`, `gofmt`, `go test -race`, and a short fuz
 | [Threat model](docs/THREAT_MODEL.md) | Trust boundaries, in-scope adversaries, guarantees, failure semantics |
 | [Related work](docs/RELATED_WORK.md) | Prior art (including pipelock), verified licenses, and the working claim |
 | [Schemas](schemas/README.md) | Draft contracts for AgentWire events, `mcp.lock`, policy, receipts, ledger, analyzers |
-| [ADRs](docs/adr/) | Go core, replay facts, keyed commitments, durability and fail-closed rules, policy purity, checkpoint pinning, registry digest auto-binding |
+| [ADRs](docs/adr/) | Go core, replay facts, keyed commitments, durability and fail-closed rules, policy purity, checkpoint pinning, registry digest auto-binding, facts-to-receipt binding |
+| [Review packet](docs/REVIEW_PACKET.md) | What reviewers should attack, how to run it, and known constraints |
 | [Fixtures](fixtures/README.md) | Reference MCP servers, example policy, synthetic canary registry |
 | [Contributing](CONTRIBUTING.md) | Issues, PR expectations, formatting, tests, commits |
 | [Security](SECURITY.md) | Private vulnerability reporting and scope |

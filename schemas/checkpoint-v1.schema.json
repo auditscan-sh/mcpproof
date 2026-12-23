@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mcpproof/checkpoint/v1",
+  "title": "MCPProof Merkle checkpoint v1",
+  "description": "Signed Merkle tree head over the receipt hash chain. Signature is Ed25519 over DSSE PAE of the RFC 8785 canonical payload without signature.",
+  "type": "object",
+  "required": ["schema", "size", "root_hash", "timestamp", "keyid", "signature"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "mcpproof/checkpoint/v1" },
+    "size": { "type": "integer", "minimum": 0 },
+    "root_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "keyid": { "type": "string", "minLength": 1 },
+    "signature": { "type": "string", "pattern": "^[A-Za-z0-9+/]{86}==$" }
+  }
+}
