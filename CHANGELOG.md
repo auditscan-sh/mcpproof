@@ -4,6 +4,8 @@
 
 - Merkle ledger over receipts with RFC 9162-shape roots, signed `mcpproof/checkpoint/v1` checkpoints, `checkpoint pin`, `verify-ledger` with `--pinned-checkpoint` (truncation and prefix-rewrite detection), and the explicit no-pin limitation.
 - `replay` CLI and package: verifies receipts/ledger, binds facts to receipts through `event_hash` (ADR 0008), re-evaluates recorded facts under the loaded policy and registry, validates approval-backed allows, and reports `match`/`event`/`mismatch`/`unverifiable`.
+- Optional analyzer command (`analyze`) with built-in light scanner and Semgrep adapter; separate AuditScan adapter (`adapters/auditscan`) using account-free attest/verify, capability-detected flags, `producer_verified` only with a pinned key, never invoking `scan`; advisory/review-only evidence only.
+- Executable evaluation corpus v1 (23 cases), `eval` CLI, `PREREG.md`, `RESULTS.md`, raw per-case outputs, and CI corpus check. Latest recorded run: 23/23 pass, 0 raw-value leaks; p99 latency target missed on that host and reported as such.
 - Independent review packet (`docs/REVIEW_PACKET.md`) and ADR 0008.
 - Stdio policy gate: `wrap --policy` with observe mode, enforce mode, manifest identity drift on `initialize`, `tools/list` drift, unknown-tool denial, registered-value egress detection, untrusted-to-privileged approval flow, interactive declassification of secret egress, failure-closed ledger append (`LEDGER_UNAVAILABLE`).
 - Normalized decision facts (`mcpproof/facts/v1`), registered value registry with opaque refs and keyed commitments, local policy v1 parser/evaluator, and policy/registry fixture examples.

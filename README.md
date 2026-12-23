@@ -16,7 +16,7 @@ Pin what an MCP server exposes. Gate tool calls and egress. Keep signed receipts
 </div>
 
 > [!NOTE]
-> **Pre-alpha.** The stdio audit and gate paths run today: `lock`, `verify`, `diff`, `import`, pass-through `wrap`, an observe/enforce gate for `tools/call` and manifest responses, signed receipts bound to recorded facts, a hash-chained decision log, Merkle checkpoints with pinning, offline verification, and deterministic replay. Still ahead: benchmark corpus and `RESULTS.md`, analyzer plugins, the AuditScan adapter, optional HTTP transport and CEL rules, an encrypted raw-transcript store, external review, and the signed `v1.0.0` release. See [STATUS.md](docs/STATUS.md) for the exact line.
+> **Pre-alpha.** The stdio audit and gate paths run today: `lock`, `verify`, `diff`, `import`, pass-through `wrap`, an observe/enforce gate for `tools/call` and manifest responses, signed receipts bound to recorded facts, a hash-chained decision log, Merkle checkpoints with pinning, offline verification, and deterministic replay. An executable 23-case corpus, `RESULTS.md`, a built-in advisory scanner, a Semgrep adapter, and a separate AuditScan attest adapter are included. Still ahead: optional HTTP transport and CEL rules, an encrypted raw-transcript store, external review, and the signed `v1.0.0` release. See [STATUS.md](docs/STATUS.md) for the exact line.
 
 <img src="assets/demo.gif" alt="Terminal demo: lock a server, verify it, show drift against another server, reject a tampered lock" width="860">
 
@@ -126,6 +126,8 @@ See [docs/CLI.md](docs/CLI.md) for the policy and registry formats, state files,
 | `mcpproof verify-ledger [flags]` | Verifies receipt signatures, chain, and Merkle root; compares against a pinned checkpoint when given. |
 | `mcpproof checkpoint pin --out <file>` | Signs a Merkle checkpoint of the current decision log for pinning outside the ledger. |
 | `mcpproof replay --policy <yaml> [--registry <json>]` | Recomputes decisions from recorded facts and compares them with signed receipts. |
+| `mcpproof analyze [--analyzer builtin\|semgrep\|external] <dir>` | Runs an optional advisory analyzer; evidence is advisory or review_only and never authorizes a call. |
+| `mcpproof eval [--out RESULTS.md] [--raw-dir DIR]` | Runs the embedded executable corpus through fresh gates, verifies receipts, and reports measured results. |
 | `mcpproof version [--json]`, `mcpproof help [topic]` | Version and help. |
 
 All commands take `--json` where noted in the CLI reference. Exit codes are `0` success, `1` failure or drift (for `verify`), and `2` usage error.
@@ -145,6 +147,19 @@ Drift is classed by review priority:
 
 The audit path has been smoke-tested against six public npm MCP servers (filesystem, memory, sequential-thinking, everything, postgres, puppeteer), and the gate is exercised against the included fixtures.
 
+### Evaluation and analyzers
+
+The executable corpus v1 locks 19 attack cases and 4 benign cases against one synthetic fixture. Measured results and raw per-case outputs are in [RESULTS.md](RESULTS.md) and `eval/results/v1/raw/`; the pre-registration is in [PREREG.md](PREREG.md). Current run: 23/23 cases pass, 19/19 attack expectations met, 0/4 benign false positives, 0 raw registered-value leaks. Measured in-process decision latency (policy, signing, synchronous JSONL append with fsync) was p50 8.364 ms / p95 57.643 ms / p99 74.476 ms, so the pre-registered p99 <= 25 ms target was **MISSED** on that host and is reported as such. Numbers are from an in-process fixture harness, not a proxy throughput benchmark.
+
+Optional analyzers are advisory evidence only:
+
+```sh
+mcpproof analyze --json fixtures/servers/notes        # built-in light scanner
+mcpproof analyze --analyzer semgrep fixtures/servers/notes
+```
+
+`adapters/auditscan/` is a separate external-process adapter (Apache-2.0, no AuditScan code, never invokes `auditscan scan`): it runs the account-free `attest --sign-key` and `verify --public-key` path, maps bounded `findings` to advisory evidence and `review_finding_ids`/`review_candidates` to review-only evidence, and marks `producer_verified` true only when a pinned key verifies. Analyzer failure is recorded, never converted into an allow.
+
 ## Honest limits
 
 These are part of the design, not footnotes.
@@ -157,6 +172,8 @@ These are part of the design, not footnotes.
 - **The decision log is locally signed, not externally anchored.** A hash chain and Merkle checkpoint prove integrity and order of entries present. Detecting rollback or truncation requires a pinned checkpoint stored outside the ledger's write scope; without one, `verify-ledger` reports `no_anti_truncation_without_pinned_checkpoint`. A key holder can sign a rewritten history. External transparency-log anchoring is out of scope.
 - **Replay proves the decision step, not the extraction step.** `replay` recomputes decisions from recorded, receipt-bound facts under the pinned policy and registry. It does not prove that extraction from raw MCP traffic was correct; raw transcripts are not stored.
 - **Policy `rules[].when` are refused, not ignored.** The built-in evaluator handles invariants and the tool table only; CEL rules are optional later work.
+- **The demo numbers are an in-process corpus, not a proxy benchmark.** 23 deterministic cases on one synthetic fixture exercise implemented invariants; they do not establish coverage of real servers or throughput. The pre-registered p99 latency target was missed on the recorded host and is published as missed.
+- **Analyzer evidence is advisory only.** Built-in, Semgrep, and the separate AuditScan adapter produce advisory or review-only evidence; none can authorize a call. The AuditScan adapter never invokes `auditscan scan`, uses only the account-free attest/verify path, and marks producer verification only with a pinned key.
 - **Pass-through `wrap` and report commands enforce nothing.** Only `wrap --policy` enforces, and `--observe` never blocks. Audit-only commands check manifests.
 
 The full reasoning, guarantees, and falsifiers live in [THESIS.md](docs/THESIS.md) and [THREAT_MODEL.md](docs/THREAT_MODEL.md).
@@ -184,6 +201,8 @@ CI runs the same checks plus `go vet`, `gofmt`, `go test -race`, and a short fuz
 | [Schemas](schemas/README.md) | Draft contracts for AgentWire events, `mcp.lock`, policy, receipts, ledger, analyzers |
 | [ADRs](docs/adr/) | Go core, replay facts, keyed commitments, durability and fail-closed rules, policy purity, checkpoint pinning, registry digest auto-binding, facts-to-receipt binding |
 | [Review packet](docs/REVIEW_PACKET.md) | What reviewers should attack, how to run it, and known constraints |
+| [RESULTS.md](RESULTS.md) / [PREREG.md](PREREG.md) | Measured corpus v1 results, raw outputs, and frozen thresholds |
+| [AuditScan adapter](adapters/auditscan/README.md) | Optional external analyzer adapter contract and limits |
 | [Fixtures](fixtures/README.md) | Reference MCP servers, example policy, synthetic canary registry |
 | [Contributing](CONTRIBUTING.md) | Issues, PR expectations, formatting, tests, commits |
 | [Security](SECURITY.md) | Private vulnerability reporting and scope |

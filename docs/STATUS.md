@@ -24,6 +24,8 @@ Status as of the ledger and replay milestone. MCPProof is pre-alpha and interfac
 - Receipts (`mcpproof/receipt/v1`): Ed25519 over DSSE PAE, canonical JSON hash, `prev_hash` chain, embedded limitations; write-ahead append + fsync before protected decisions; append failure blocks with `LEDGER_UNAVAILABLE` (`-32022`) in enforce mode.
 - Merkle ledger (RFC 9162 shape): leaf hash `SHA-256(0x00 || receipt_hash)`, balanced MTH nodes `SHA-256(0x01 || left || right)`, signed checkpoints (`mcpproof/checkpoint/v1`), prefix-root verification for pinned size; explicit `no_anti_truncation_without_pinned_checkpoint` limitation when no pin is supplied.
 - Replay: verifies the ledger, checks each receipt's `policy_digest`, `registry_digest`, and facts `event_hash`, re-evaluates recorded facts under the provided policy, and accepts approval-backed allows only with an earlier matching `approve`/`declassify` event inside the policy's method and clock window.
+- Executable evaluation corpus v1 (`eval/corpus/v1.json`, 23 cases: 19 attack + 4 benign), `mcpproof eval`, `RESULTS.md`, raw per-case outputs under `eval/results/v1/raw/`, and `PREREG.md`. Latest run: 23/23 pass, 0 benign false positives, 0 raw-value leaks; in-process p50/p95/p99 decision latency is published in `RESULTS.md` (pre-registered 25 ms p99 target was missed on the recorded host and reported as missed).
+- Optional advisory analyzers: `mcpproof analyze` with the built-in light static scanner and Semgrep adapter, plus a separate `adapters/auditscan` external-process adapter (account-free `attest --sign-key` + `verify --public-key` path only; never `auditscan scan`; producer verification only with a pinned key). Evidence is advisory/review_only and never auto-allows.
 - Draft v1 schemas/examples (field names frozen; additive optional fields allowed), fixture policy/registry, design docs (`THESIS`, `THREAT_MODEL`, `FACTS`, `RELATED_WORK`, `REVIEW_PACKET`), and ADRs 0001 to 0008.
 - CI covering schema validation, fixture smoke tests, Go formatting, `go vet`, race tests, build, and a frame-decoder fuzz run.
 
@@ -34,9 +36,8 @@ Status as of the ledger and replay milestone. MCPProof is pre-alpha and interfac
 - Persistent cross-call approval store inside `wrap`; interactive approvals apply to the current decision, while replay validates recorded approval events.
 - Resource, prompt, sampling, and elicitation content extraction (they currently only raise the trust watermark).
 - Streamable HTTP transport or proxy.
-- Analyzer plugin host, built-in scanner, Semgrep adapter, and the AuditScan adapter.
-- Redaction of registered values in forwarded traffic (`redact` is in the schema; the gate denies or requires approval instead).
 - External human security review, signed `v1.0.0` release, and launch.
+- Adaptive-attacker evaluation round (not included in the corpus-v1 headline numbers).
 
 ## How to check the tree
 
