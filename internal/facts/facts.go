@@ -122,6 +122,8 @@ type Facts struct {
 	AnnotationFlip     bool               `json:"annotation_flip"`
 	ClockTS            string             `json:"clock_ts"`
 	ApprovalState      ApprovalState      `json:"approval_state"`
+	CallDigest         string             `json:"call_digest,omitempty"`
+	SessionID          string             `json:"session_id,omitempty"`
 	PolicyDigest       string             `json:"policy_digest"`
 	RegistryDigest     string             `json:"registry_digest"`
 	LockDigest         string             `json:"lock_digest"`

@@ -246,11 +246,67 @@ parse:
 				return exitUsage
 			}
 			opts.stateDir, opts.gateFlag = v, true
+		case arg == "--transcript-store" || strings.HasPrefix(arg, "--transcript-store="):
+			v, ok := value("--transcript-store")
+			if !ok {
+				return exitUsage
+			}
+			if strings.TrimSpace(v) == "" {
+				fmt.Fprintln(stderr, "mcpproof: wrap: --transcript-store requires a file path")
+				writeWrapUsage(stderr)
+				return exitUsage
+			}
+			opts.transcriptStore, opts.gateFlag = v, true
+		case arg == "--transcript-key" || strings.HasPrefix(arg, "--transcript-key="):
+			v, ok := value("--transcript-key")
+			if !ok {
+				return exitUsage
+			}
+			opts.transcriptKey, opts.gateFlag = v, true
+		case arg == "--http-listen" || strings.HasPrefix(arg, "--http-listen="):
+			v, ok := value("--http-listen")
+			if !ok {
+				return exitUsage
+			}
+			opts.httpListen, opts.gateFlag = v, true
+		case arg == "--upstream" || strings.HasPrefix(arg, "--upstream="):
+			v, ok := value("--upstream")
+			if !ok {
+				return exitUsage
+			}
+			opts.upstreamURL, opts.gateFlag = v, true
+		case arg == "--http-allow-remote":
+			opts.httpAllowRemote, opts.gateFlag = true, true
 		default:
 			fmt.Fprintf(stderr, "mcpproof: wrap: unknown flag %q\n", arg)
 			writeWrapUsage(stderr)
 			return exitUsage
 		}
+	}
+
+	httpMode := opts.httpListen != "" || opts.upstreamURL != "" || opts.httpAllowRemote
+	if httpMode {
+		if strings.TrimSpace(opts.policyPath) == "" {
+			fmt.Fprintln(stderr, "mcpproof: wrap: --policy is required for HTTP mode")
+			writeWrapUsage(stderr)
+			return exitUsage
+		}
+		if strings.TrimSpace(opts.httpListen) == "" || strings.TrimSpace(opts.upstreamURL) == "" {
+			fmt.Fprintln(stderr, "mcpproof: wrap: HTTP mode requires both --http-listen ADDR and --upstream URL")
+			writeWrapUsage(stderr)
+			return exitUsage
+		}
+		if len(command) > 0 {
+			fmt.Fprintln(stderr, "mcpproof: wrap: HTTP mode cannot be combined with a server command")
+			writeWrapUsage(stderr)
+			return exitUsage
+		}
+		if opts.transcriptKey != "" && opts.transcriptStore == "" {
+			fmt.Fprintln(stderr, "mcpproof: wrap: --transcript-key requires --transcript-store")
+			writeWrapUsage(stderr)
+			return exitUsage
+		}
+		return runGateHTTP(opts, stdout, stderr)
 	}
 
 	if len(command) == 0 || command[0] == "" {
@@ -262,6 +318,11 @@ parse:
 	if opts.gateFlag {
 		if strings.TrimSpace(opts.policyPath) == "" {
 			fmt.Fprintln(stderr, "mcpproof: wrap: --policy is required for observe or enforce mode")
+			writeWrapUsage(stderr)
+			return exitUsage
+		}
+		if opts.transcriptKey != "" && opts.transcriptStore == "" {
+			fmt.Fprintln(stderr, "mcpproof: wrap: --transcript-key requires --transcript-store")
 			writeWrapUsage(stderr)
 			return exitUsage
 		}
@@ -338,10 +399,23 @@ Flags:
   --registry PATH         Registered values file (secrets/canaries)
   --lock PATH             Lock file (default "mcp.lock")
   --server ID             Server entry in the lock (default: the only entry)
-  --state-dir DIR         Signing key, commitment key, and decision log
-                          directory (default ".mcpproof")
+  --state-dir DIR         Signing key, approvals, transcript key, and
+                          decision log directory (default ".mcpproof")
+  --transcript-store PATH Opt-in encrypted raw-transcript store file
+                          (AES-256-GCM; separate from receipts and facts)
+  --transcript-key PATH   Transcript encryption key file
+                          (default "<state-dir>/transcript.key", created 0600)
+  --http-listen ADDR      Streamable HTTP mode: local listen address
+                          (e.g. 127.0.0.1:8765; loopback required by default)
+  --upstream URL          Streamable HTTP mode: upstream MCP endpoint URL
+  --http-allow-remote     Permit binding a non-loopback HTTP listen address
   --observe               Evaluate and record without blocking
   -h, --help              Show this help
+
+HTTP mode: use --http-listen and --upstream instead of a server command. The
+local /mcp endpoint relays JSON and SSE responses through the same gate,
+receipts, and ledger as stdio mode. JSON-RPC batches are rejected.
+
 `, wire.DefaultMaxMessageBytes)
 }
 

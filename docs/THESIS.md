@@ -2,11 +2,11 @@
 
 MCPProof is a local policy enforcement proxy for the Model Context Protocol (MCP). It sits between an MCP client and its MCP servers. It pins what those servers expose, blocks risky tool actions and egress, and writes signed receipts that can be replayed and verified offline. The decision path is deterministic and contains no LLM.
 
-MCPProof v1.0 has three modes: audit-only (`lock`, `verify`, `diff`), observe (`wrap --observe`), and enforce over stdio (`wrap`). An optional HTTP proxy is a later mode. The lockfile is always `mcp.lock`. The target artifact is a single Go binary.
+MCPProof v1.0 has three modes: audit-only (`lock`, `verify`, `diff`), observe (`wrap --observe`), and enforce (`wrap`), over stdio or an optional local Streamable HTTP proxy (`wrap --http-listen --upstream`). The lockfile is always `mcp.lock`. The target artifact is a single Go binary.
 
 ## The enforcement boundary
 
-"Blocks" means a decision enforced at the MCP proxy. In enforce mode (`wrap`), MCPProof evaluates MCP traffic on stdio before it reaches the server or before a result returns to the client. Audit-only commands (`lock`, `verify`, `diff`) operate on manifests and the lockfile; they are not in the request path. Observe mode (`wrap --observe`) records under policy without enforcement. The optional HTTP proxy is outside v1.0.
+"Blocks" means a decision enforced at the MCP proxy. In enforce mode (`wrap`), MCPProof evaluates MCP traffic on stdio before it reaches the server or before a result returns to the client. Audit-only commands (`lock`, `verify`, `diff`) operate on manifests and the lockfile; they are not in the request path. Observe mode (`wrap --observe`) records under policy without enforcement. The optional Streamable HTTP proxy applies the same gate, receipts, and ledger to JSON and SSE MCP traffic, binds loopback by default, and rejects JSON-RPC batches; it adds no authentication of its own.
 
 The claim stops at that boundary:
 

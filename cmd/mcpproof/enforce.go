@@ -11,61 +11,75 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/auditscan-sh/mcpproof/internal/approvals"
 	"github.com/auditscan-sh/mcpproof/internal/evidence"
 	"github.com/auditscan-sh/mcpproof/internal/gate"
 	"github.com/auditscan-sh/mcpproof/internal/lockfile"
 	"github.com/auditscan-sh/mcpproof/internal/policy"
 	"github.com/auditscan-sh/mcpproof/internal/registry"
+	"github.com/auditscan-sh/mcpproof/internal/transcript"
 )
 
 type wrapOptions struct {
-	maxBytes     int
-	policyPath   string
-	registryPath string
-	lockPath     string
-	serverID     string
-	stateDir     string
-	observe      bool
-	gateFlag     bool
+	maxBytes        int
+	policyPath      string
+	registryPath    string
+	lockPath        string
+	serverID        string
+	stateDir        string
+	transcriptStore string
+	transcriptKey   string
+	httpListen      string
+	upstreamURL     string
+	httpAllowRemote bool
+	observe         bool
+	gateFlag        bool
 }
 
-func runGateWrap(opts wrapOptions, command []string, stdin io.Reader, stdout, stderr io.Writer) int {
+type gateRuntime struct {
+	gate     *gate.Gate
+	errOut   *lockedWriter
+	mode     string
+	serverID string
+}
+
+func buildGateRuntime(opts wrapOptions, stderr io.Writer) (*gateRuntime, int) {
 	l, err := lockfile.Load(opts.lockPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
-		return exitFailure
+		return nil, exitFailure
 	}
 	if err := l.VerifyIntegrity(); err != nil {
 		fmt.Fprintf(stderr, "mcpproof: wrap: lock integrity check failed: %v\n", err)
-		return exitFailure
+		return nil, exitFailure
 	}
 	serverID := strings.TrimSpace(opts.serverID)
 	ids := l.ServerIDs()
 	if serverID == "" {
 		if len(ids) != 1 {
 			fmt.Fprintf(stderr, "mcpproof: wrap: lock has %d servers; pass --server (available: %s)\n", len(ids), strings.Join(ids, ", "))
-			return exitUsage
+			return nil, exitUsage
 		}
 		serverID = ids[0]
 	}
 	if _, ok := l.Servers[serverID]; !ok {
 		fmt.Fprintf(stderr, "mcpproof: wrap: server %q not found in lock (available: %s)\n", serverID, strings.Join(ids, ", "))
-		return exitFailure
+		return nil, exitFailure
 	}
 
 	pol, err := policy.Load(opts.policyPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
-		return exitFailure
+		return nil, exitFailure
 	}
 	if err := os.MkdirAll(opts.stateDir, 0o700); err != nil {
 		fmt.Fprintf(stderr, "mcpproof: wrap: state dir: %v\n", err)
-		return exitFailure
+		return nil, exitFailure
 	}
 	commitKey, err := evidence.LoadOrCreateCommitmentKey(opts.stateDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
-		return exitFailure
+		return nil, exitFailure
 	}
 	var reg *registry.Registry
 	if strings.TrimSpace(opts.registryPath) != "" {
@@ -75,21 +89,44 @@ func runGateWrap(opts wrapOptions, command []string, stdin io.Reader, stdout, st
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
-		return exitFailure
+		return nil, exitFailure
 	}
 	if err := pol.BindRegistry(reg.RegistryID, reg.Digest()); err != nil {
 		fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
-		return exitFailure
+		return nil, exitFailure
 	}
 	signer, err := evidence.LoadOrCreateSigner(opts.stateDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
-		return exitFailure
+		return nil, exitFailure
 	}
 	log, err := evidence.OpenDecisionLog(filepath.Join(opts.stateDir, evidence.DecisionLogFile))
 	if err != nil {
 		fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
-		return exitFailure
+		return nil, exitFailure
+	}
+	approvalStore, err := approvals.Open(filepath.Join(opts.stateDir, "approvals.jsonl"))
+	if err != nil {
+		fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
+		return nil, exitFailure
+	}
+	var transcriptStore *transcript.Store
+	if strings.TrimSpace(opts.transcriptStore) != "" {
+		keyPath := opts.transcriptKey
+		if keyPath == "" {
+			keyPath = filepath.Join(opts.stateDir, transcript.KeyFile)
+		}
+		key, err := transcript.LoadOrCreateKey(keyPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
+			return nil, exitFailure
+		}
+		transcriptStore, err = transcript.Open(opts.transcriptStore, key)
+		if err != nil {
+			fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
+			return nil, exitFailure
+		}
+		fmt.Fprintf(stderr, "mcpproof: raw transcript store enabled (AES-256-GCM): %s\n", opts.transcriptStore)
 	}
 	mode := gate.ModeEnforce
 	if opts.observe {
@@ -98,35 +135,45 @@ func runGateWrap(opts wrapOptions, command []string, stdin io.Reader, stdout, st
 	approver := makeApprover(stderr)
 	errOut := &lockedWriter{w: stderr}
 	g, err := gate.New(gate.Config{
-		Lock:     l,
-		ServerID: serverID,
-		Policy:   pol,
-		Registry: reg,
-		Mode:     mode,
-		Log:      log,
-		Signer:   signer,
-		Approver: approver,
-		Stderr:   errOut,
+		Lock:       l,
+		ServerID:   serverID,
+		Policy:     pol,
+		Registry:   reg,
+		Mode:       mode,
+		Log:        log,
+		Signer:     signer,
+		Approver:   approver,
+		Approvals:  approvalStore,
+		Transcript: transcriptStore,
+		Stderr:     errOut,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
-		return exitFailure
+		return nil, exitFailure
 	}
-	fmt.Fprintf(stderr, "mcpproof: mode=%s server=%s state=%s\n", mode, serverID, opts.stateDir)
-	code, err := gate.Run(context.Background(), gate.RunOptions{
-		Gate:            g,
+	return &gateRuntime{gate: g, errOut: errOut, mode: mode, serverID: serverID}, exitSuccess
+}
+
+func runGateWrap(opts wrapOptions, command []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	rt, code := buildGateRuntime(opts, stderr)
+	if code != exitSuccess {
+		return code
+	}
+	fmt.Fprintf(stderr, "mcpproof: mode=%s server=%s state=%s\n", rt.mode, rt.serverID, opts.stateDir)
+	runCode, err := gate.Run(context.Background(), gate.RunOptions{
+		Gate:            rt.gate,
 		Command:         command,
 		Stdin:           stdin,
 		Stdout:          stdout,
-		Stderr:          errOut,
+		Stderr:          rt.errOut,
 		MaxMessageBytes: opts.maxBytes,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "mcpproof: %v\n", err)
 		return exitFailure
 	}
-	fmt.Fprintf(stderr, "mcpproof: exit=%d\n", code)
-	if code != 0 {
+	fmt.Fprintf(stderr, "mcpproof: exit=%d\n", runCode)
+	if runCode != 0 {
 		return exitFailure
 	}
 	return exitSuccess

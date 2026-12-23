@@ -57,8 +57,41 @@ type Summary struct {
 }
 
 type priorApproval struct {
-	decision string
-	ref      evidence.ApprovalRef
+	decision     string
+	ref          evidence.ApprovalRef
+	callDigest   string
+	sessionID    string
+	valueSubject string
+}
+
+func approvalValueSubject(f facts.Facts) string {
+	if len(f.SensitivityRefs) > 0 {
+		return f.SensitivityRefs[0]
+	}
+	if f.ToolName != nil {
+		return *f.ToolName
+	}
+	return ""
+}
+
+func approvalSubjectMatches(prior priorApproval, f facts.Facts) error {
+	switch prior.ref.Scope {
+	case "call":
+		if prior.callDigest == "" || prior.callDigest != f.CallDigest {
+			return errors.New("call-scoped approval does not match call_digest")
+		}
+	case "session":
+		if prior.sessionID == "" || prior.sessionID != f.SessionID {
+			return errors.New("session-scoped approval does not match session_id")
+		}
+	case "value":
+		if prior.valueSubject == "" || prior.valueSubject != approvalValueSubject(f) {
+			return errors.New("value-scoped approval does not match value subject")
+		}
+	default:
+		return errors.New("approval has invalid scope")
+	}
+	return nil
 }
 
 // Replay first verifies receipt signatures and chain order, then recomputes
@@ -78,7 +111,21 @@ func Replay(opts Options) (Summary, error) {
 		res := Result{ReceiptID: r.ReceiptID, Seq: r.Seq, Decision: r.Decision}
 
 		if r.Decision == "approve" || r.Decision == "declassify" {
-			if err := recordApproval(opts.Policy, approvals, r); err != nil {
+			var f facts.Facts
+			if len(e.Facts) == 0 || json.Unmarshal(e.Facts, &f) != nil || f.Schema != facts.SchemaV1 {
+				res.Status = StatusUnverifiable
+				res.Reason = "approval event facts missing or invalid"
+				sum.Unverifiable++
+			} else if factsHash, herr := evidence.FactsEventHash(e.Facts); herr != nil || factsHash != r.EventHash {
+				res.Status = StatusUnverifiable
+				res.Reason = "approval event facts do not match receipt event_hash"
+				sum.Unverifiable++
+			} else if r.PolicyDigest != opts.PolicyDigest || f.PolicyDigest != opts.PolicyDigest ||
+				r.RegistryDigest != opts.RegistryDigest || f.RegistryDigest != opts.RegistryDigest {
+				res.Status = StatusUnverifiable
+				res.Reason = "approval event policy or registry digest does not match recorded facts"
+				sum.Unverifiable++
+			} else if err := recordApproval(opts.Policy, approvals, r, f); err != nil {
 				res.Status = StatusUnverifiable
 				res.Reason = err.Error()
 				sum.Unverifiable++
@@ -159,7 +206,7 @@ func Replay(opts Options) (Summary, error) {
 	return sum, nil
 }
 
-func recordApproval(p *policy.Policy, approvals map[string]priorApproval, r evidence.Receipt) error {
+func recordApproval(p *policy.Policy, approvals map[string]priorApproval, r evidence.Receipt, f facts.Facts) error {
 	if r.ApprovalRef == nil {
 		return errors.New("approval event has no approval_ref")
 	}
@@ -176,7 +223,10 @@ func recordApproval(p *policy.Policy, approvals map[string]priorApproval, r evid
 	if r.Decision == "declassify" && strings.TrimSpace(ref.DeclassifiedRule) == "" {
 		return errors.New("declassify event has no declassified_rule")
 	}
-	approvals[ref.ApprovalID] = priorApproval{decision: r.Decision, ref: ref}
+	approvals[ref.ApprovalID] = priorApproval{
+		decision: r.Decision, ref: ref, callDigest: f.CallDigest, sessionID: f.SessionID,
+		valueSubject: approvalValueSubject(f),
+	}
 	return nil
 }
 
@@ -190,6 +240,9 @@ func approvalBacksAllow(p *policy.Policy, f facts.Facts, r evidence.Receipt, out
 		prior.ref.ExpiresAt != ref.ExpiresAt || prior.ref.DeclassifiedRule != ref.DeclassifiedRule {
 		return errors.New("approval_ref differs from the earlier approval event")
 	}
+	if err := approvalSubjectMatches(prior, f); err != nil {
+		return err
+	}
 	if ref.Method != p.Approvals.RequireLocalMethod {
 		return errors.New("approval method does not match policy")
 	}
@@ -201,12 +254,20 @@ func approvalBacksAllow(p *policy.Policy, f facts.Facts, r evidence.Receipt, out
 	if err != nil {
 		return errors.New("approval approved_at is not RFC 3339")
 	}
-	expires, err := time.Parse(time.RFC3339, ref.ExpiresAt)
-	if err != nil || ref.ExpiresAt == "" {
-		return errors.New("approval has no valid expiry")
-	}
-	if clock.Before(approved) || !clock.Before(expires) {
-		return errors.New("approval is not valid at clock_ts")
+	if ref.ExpiresAt == "" {
+		// TTL 0: zero lifetime, valid only at the recorded approval instant
+		// (the allow receipt recorded by the same decision).
+		if !clock.Equal(approved) {
+			return errors.New("approval has no expiry and clock_ts is not the approval instant")
+		}
+	} else {
+		expires, err := time.Parse(time.RFC3339, ref.ExpiresAt)
+		if err != nil {
+			return errors.New("approval has no valid expiry")
+		}
+		if clock.Before(approved) || !clock.Before(expires) {
+			return errors.New("approval is not valid at clock_ts")
+		}
 	}
 	switch outcome.Decision {
 	case "require_approval":

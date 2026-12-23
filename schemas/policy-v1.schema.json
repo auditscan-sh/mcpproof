@@ -3,7 +3,7 @@
   "$id": "mcpproof/policy/v1",
   "title": "MCPProof policy v1",
   "description": "Local policy evaluated against normalized facts from AgentWire events and the lock. Inputs are normalized facts only; evaluation reads no wall clock, no network, no randomness, and no implicit environment.",
-  "$comment": "Rule expressions in rules[].when are opaque CEL strings in v1. The built-in evaluator is the primary evaluation path; CEL evaluation is optional. Secrets are referenced through registry value refs; literal secret values never appear in a policy.",
+  "$comment": "Rule expressions in rules[].when are CEL strings evaluated with variable `facts` (a dyn map of the normalized facts document). The built-in invariants I1, I2, I4 and the tool table run first; the first matching rule in order decides before I3/default handling. Compile or runtime errors fail closed as policy.rule_error. Secrets are referenced through registry value refs; literal secret values never appear in a policy.",
   "type": "object",
   "required": [
     "schema",
@@ -162,6 +162,19 @@
       "items": {
         "$ref": "#/$defs/rule"
       }
+    },
+    "redaction": {
+      "description": "When enabled, I2 registered-value egress is replaced with registry ref placeholders before forwarding, provided no other rule denies or requires approval. Redaction never overrides I1, I4, default-deny, or approval requirements.",
+      "type": "object",
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
     }
   },
   "$defs": {
@@ -216,7 +229,7 @@
           "minLength": 1
         },
         "when": {
-          "description": "CEL expression as an opaque string in v1. Evaluated only by an optional CEL engine; the built-in evaluator handles the base rule set.",
+          "description": "CEL expression evaluated against variable `facts`. Must return bool; errors fail closed as policy.rule_error.",
           "type": "string",
           "minLength": 1
         },

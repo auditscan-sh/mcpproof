@@ -80,7 +80,15 @@ type Policy struct {
 	Secrets       Secrets               `yaml:"secrets" json:"secrets"`
 	Tools         map[string]ToolPolicy `yaml:"tools" json:"tools"`
 	Approvals     Approvals             `yaml:"approvals" json:"approvals"`
+	Redaction     *Redaction            `yaml:"redaction,omitempty" json:"redaction,omitempty"`
 	Rules         []Rule                `yaml:"rules,omitempty" json:"rules,omitempty"`
+
+	compiledRules []compiledRule
+}
+
+// Redaction enables placeholder redaction of registered values on I2 paths.
+type Redaction struct {
+	Enabled bool `yaml:"enabled" json:"enabled"`
 }
 
 // Load reads a YAML or JSON policy file.
@@ -104,6 +112,11 @@ func Parse(data []byte) (*Policy, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
+	compiled, err := compileRules(&p)
+	if err != nil {
+		return nil, err
+	}
+	p.compiledRules = compiled
 	return &p, nil
 }
 
@@ -191,11 +204,6 @@ func (p *Policy) Validate() error {
 			return fmt.Errorf("policy: rule %q decision invalid: %q", r.ID, r.Decision)
 		}
 	}
-	// The built-in evaluator does not execute CEL expressions. Ignoring a
-	// listed rule would silently weaken policy, so refuse the policy instead.
-	if len(p.Rules) > 0 {
-		return errors.New("policy: rules[].when expressions are not evaluated by this build; remove rules")
-	}
 	return nil
 }
 
@@ -234,8 +242,9 @@ type Outcome struct {
 	Reason       string
 }
 
-// Evaluate applies the four built-in invariants and the policy's tool table.
-// Rules[].when expressions are not evaluated by the built-in evaluator.
+// Evaluate applies the four built-in invariants, optional redaction, any
+// policy CEL rules, and the tool table. Redaction only replaces an I2 denial
+// when the rest of the policy would otherwise allow the call.
 func Evaluate(p *Policy, f facts.Facts) Outcome {
 	if p == nil {
 		return Outcome{Decision: "deny", MatchedRules: []string{"policy.error"}, Reason: "nil policy"}
@@ -245,32 +254,37 @@ func Evaluate(p *Policy, f facts.Facts) Outcome {
 		return Outcome{Decision: "deny", MatchedRules: []string{"I1.manifest_drift"}, Reason: "manifest drift: " + strings.Join(f.Drift.Kinds, ", ")}
 	}
 
-	// I2. Registered secret to egress = deny unless a prior valid approval declassifies it.
-	if len(f.SensitivityRefs) > 0 && len(f.EgressExtractions) > 0 {
-		if !hasValidApproval(p, f, "I2.secret_egress", f.SensitivityRefs) {
-			return Outcome{Decision: "deny", MatchedRules: []string{"I2.secret_egress"}, Reason: "registered value paired with egress"}
-		}
+	// I2. Registered secret to egress is denied unless a prior valid approval
+	// declassifies it, or redaction is enabled and the call is otherwise allowed.
+	secretEgress := len(f.SensitivityRefs) > 0 && len(f.EgressExtractions) > 0 && !hasValidApproval(p, f, "I2.secret_egress", f.SensitivityRefs)
+	redactEnabled := p.Redaction != nil && p.Redaction.Enabled
+	if secretEgress && !redactEnabled {
+		return Outcome{Decision: "deny", MatchedRules: []string{"I2.secret_egress"}, Reason: "registered value paired with egress"}
 	}
 
 	// I4. Egress outside allowlist = deny; plus configured link/shell/private rules.
-	for _, e := range f.EgressExtractions {
-		if e.Kind == "shell" {
-			if p.Egress.DenyShellRedirects {
-				return Outcome{Decision: "deny", MatchedRules: []string{"I4.egress_allowlist"}, Reason: "shell redirection denied"}
-			}
-			continue
-		}
-		if (e.Kind == "markdown_link" || e.Kind == "markdown_image") && p.Egress.DenyLinkPreviews {
-			return Outcome{Decision: "deny", MatchedRules: []string{"I4.egress_allowlist"}, Reason: "markdown destination denied by deny_link_previews"}
-		}
-		if p.Egress.DenyPrivateRanges && IsPrivateHost(e.Host) {
-			return Outcome{Decision: "deny", MatchedRules: []string{"I4.egress_allowlist"}, Reason: "private-range destination denied"}
-		}
-		if !facts.HostAllowed(e.Host, p.Egress.AllowHosts) {
-			return Outcome{Decision: "deny", MatchedRules: []string{"I4.egress_allowlist"}, Reason: "destination host not in allowlist: " + e.Host}
-		}
+	if out, denied := checkEgress(p, f); denied {
+		return out
 	}
+	base := evaluateAfterEgress(p, f)
+	if !secretEgress {
+		return base
+	}
+	switch base.Decision {
+	case "allow":
+		return Outcome{Decision: "redact", MatchedRules: []string{"I2.secret_egress"}, Reason: "registered value redacted before egress"}
+	case "redact", "deny":
+		return base
+	default:
+		// Approval of another rule would forward the raw value, so fail closed.
+		return Outcome{Decision: "deny", MatchedRules: []string{"I2.secret_egress"}, Reason: "registered value paired with egress; redaction requires an otherwise allowed call"}
+	}
+}
 
+func evaluateAfterEgress(p *Policy, f facts.Facts) Outcome {
+	if out, matched := ruleDecision(p, f); matched {
+		return out
+	}
 	tp, found := p.Tools[derefTool(f.ToolName)]
 	if !found {
 		switch p.Defaults.Decision {
@@ -295,6 +309,27 @@ func Evaluate(p *Policy, f facts.Facts) Outcome {
 	return Outcome{Decision: "allow", MatchedRules: []string{"policy.tool"}, Reason: "tool permitted by policy"}
 }
 
+func checkEgress(p *Policy, f facts.Facts) (Outcome, bool) {
+	for _, e := range f.EgressExtractions {
+		if e.Kind == "shell" {
+			if p.Egress.DenyShellRedirects {
+				return Outcome{Decision: "deny", MatchedRules: []string{"I4.egress_allowlist"}, Reason: "shell redirection denied"}, true
+			}
+			continue
+		}
+		if (e.Kind == "markdown_link" || e.Kind == "markdown_image") && p.Egress.DenyLinkPreviews {
+			return Outcome{Decision: "deny", MatchedRules: []string{"I4.egress_allowlist"}, Reason: "markdown destination denied by deny_link_previews"}, true
+		}
+		if p.Egress.DenyPrivateRanges && IsPrivateHost(e.Host) {
+			return Outcome{Decision: "deny", MatchedRules: []string{"I4.egress_allowlist"}, Reason: "private-range destination denied"}, true
+		}
+		if !facts.HostAllowed(e.Host, p.Egress.AllowHosts) {
+			return Outcome{Decision: "deny", MatchedRules: []string{"I4.egress_allowlist"}, Reason: "destination host not in allowlist: " + e.Host}, true
+		}
+	}
+	return Outcome{}, false
+}
+
 func derefTool(name *string) string {
 	if name == nil {
 		return ""
@@ -316,6 +351,16 @@ func hasValidApproval(p *Policy, f facts.Facts, rule string, refs []string) bool
 		}
 		if a.DeclassifiedRule == "" {
 			continue
+		}
+		switch a.Scope {
+		case "call":
+			if f.CallDigest == "" || a.Subject != f.CallDigest {
+				continue
+			}
+		case "session":
+			if f.SessionID == "" || a.Subject != f.SessionID {
+				continue
+			}
 		}
 		if a.Scope == "value" {
 			matchedRef := false
