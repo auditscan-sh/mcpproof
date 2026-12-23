@@ -20,7 +20,7 @@ Status as of the policy-enforcement milestone. MCPProof is pre-alpha and interfa
 - Normalized decision facts (`mcpproof/facts/v1`): tools/call argument strings, tool name, trust watermark, registered value refs/classes, egress extractions, effect class, drift, approvals, clock fact, pinned digests. Recorded beside each receipt.
 - Receipts and decision log: `mcpproof/receipt/v1` Ed25519 signatures over DSSE PAE of canonical JSON; dsse_pae encoding; SHA-256 chain via `prev_hash`; limitations entries embedded. Decision log is append-only JSONL, write-ahead appended and fsynced before a protected action; ledger append failure blocks protected actions with `LEDGER_UNAVAILABLE` (exit/error code `-32022`) in enforce mode.
 - Observe mode: evaluates and records receipts with `enforcing: false` without blocking or prompting; ledger failures warn and still relay.
-- Draft schemas/examples under `schemas/`, reference fixtures and example policy/registry under `fixtures/`, design docs (`THESIS`, `THREAT_MODEL`, `FACTS`, `RELATED_WORK`), and ADRs 0001 to 0007.
+- v1 schemas and examples under `schemas/` (field names frozen; additive optional fields allowed), reference fixtures under `fixtures/`, and design docs (`THESIS`, `THREAT_MODEL`, `FACTS`, `RELATED_WORK`), and ADRs 0001 to 0007.
 - Smoke-tested against six public npm MCP servers (filesystem, memory, sequential-thinking, everything, postgres, puppeteer) for lock/verify, and the included Notes fixture for observe/enforce gate flows.
 - CI covering schema validation, fixture smoke tests, Go formatting, `go vet`, race tests, build, and a short frame-decoder fuzz run.
 

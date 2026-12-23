@@ -15,7 +15,7 @@ Draft v1 JSON Schema (draft 2020-12) contracts for MCPProof artifacts and local 
 
 ## Stability
 
-Draft v1. Schemas freeze at the v1.0 freeze. Breaking changes require an ADR. After the freeze, additions to v1 are optional fields; renames, removals, type changes, and new required fields wait for a new version.
+v1. Schema identifiers, field names, and required fields are frozen as of 2026-12-23. Breaking changes require a new schema version and an ADR. Additive optional fields may be added within v1. Policy `secrets.registry_digest` accepts a `sha256:` digest or `"auto"` (ADR 0007).
 
 ## Canonicalization and digests
 
