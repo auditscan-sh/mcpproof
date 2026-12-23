@@ -1,0 +1,24 @@
+{
+  "schema": "mcpproof/ledger/v1",
+  "ledger_id": "ledger_local_01",
+  "checkpoint": {
+    "size": 1,
+    "root_hash": "548e68ad2e7eb8bd9bf1138aba2755d43a7fe1d2785019773c9f29efc46491c6",
+    "tree_size": 1,
+    "timestamp": "2026-01-15T10:00:02Z",
+    "keyid": "k_01",
+    "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+  },
+  "entries": [
+    {
+      "seq": 0,
+      "receipt_id": "rcpt_0123456789abcdef",
+      "receipt_hash": "sha256:5afc1e2da466725f1dda9ef16faef9ee9686db77d30dd3081c06677f78a8048a",
+      "prev_hash": null,
+      "entry_hash": "sha256:598437a7152a2717c735a910c64c38a71f7d5dbdd9fa871631368d93484b04e5"
+    }
+  ],
+  "limitations": [
+    "no_anti_truncation_without_pinned_checkpoint"
+  ]
+}

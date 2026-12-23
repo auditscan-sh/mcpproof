@@ -1,0 +1,312 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mcpproof/receipt/v1",
+  "title": "MCPProof receipt v1",
+  "description": "Signed record of one policy decision over a normalized event. The receipt binds the redacted event hash to policy, registry, lock, and manifest digests. It carries labels and references only, never raw secret values.",
+  "type": "object",
+  "required": [
+    "schema",
+    "receipt_id",
+    "session_id",
+    "seq",
+    "timestamp",
+    "event_hash",
+    "decision",
+    "matched_rules",
+    "policy_digest",
+    "registry_digest",
+    "lock_digest",
+    "manifest_digest",
+    "labels_summary",
+    "value_refs",
+    "egress_extractions",
+    "enforcing",
+    "degraded",
+    "prev_hash",
+    "hash",
+    "limitations",
+    "signatures"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "mcpproof/receipt/v1"
+    },
+    "receipt_id": {
+      "type": "string",
+      "pattern": "^rcpt_[0-9a-f]{16,64}$"
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "seq": {
+      "description": "Event sequence number this receipt covers.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "timestamp": {
+      "description": "RFC 3339 time taken from the recorded clock fact, not from a live clock read.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "event_hash": {
+      "description": "SHA-256 of the canonical redacted normal form of the event, lowercase hex.",
+      "$ref": "#/$defs/sha256Raw"
+    },
+    "decision": {
+      "enum": [
+        "allow",
+        "deny",
+        "redact",
+        "require_approval",
+        "approve",
+        "declassify"
+      ]
+    },
+    "matched_rules": {
+      "description": "Rule identifiers or built-in rule names that matched, in evaluation order.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "policy_digest": {
+      "$ref": "#/$defs/sha256Digest"
+    },
+    "registry_digest": {
+      "$ref": "#/$defs/sha256Digest"
+    },
+    "lock_digest": {
+      "$ref": "#/$defs/sha256Digest"
+    },
+    "manifest_digest": {
+      "$ref": "#/$defs/sha256Digest"
+    },
+    "labels_summary": {
+      "description": "Coarse label summary. Contains trust classes and sensitivity class names only; raw values are forbidden.",
+      "type": "object",
+      "required": [
+        "trust",
+        "sensitivity_classes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "trust": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/trust"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/trust"
+              }
+            }
+          ]
+        },
+        "sensitivity_classes": {
+          "description": "Coarse class names, e.g. pii, secret, internal. Never raw values.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "value_refs": {
+      "description": "Opaque value references (vref ids) or HMAC-SHA-256 digests of registered values.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(vref_[0-9a-f]{12,64}|(hmac-sha256:)?[0-9a-f]{64})$"
+      }
+    },
+    "egress_extractions": {
+      "description": "Outbound destinations and sinks extracted from the event before redaction.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/egressExtraction"
+      }
+    },
+    "enforcing": {
+      "description": "True when the decision was enforced at the proxy.",
+      "type": "boolean"
+    },
+    "degraded": {
+      "description": "True when a reduced guarantee applied to this decision.",
+      "type": "boolean"
+    },
+    "prev_hash": {
+      "description": "Hash of the preceding receipt in the session chain, or null for the first or a standalone receipt.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/sha256Digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "hash": {
+      "description": "SHA-256 over the RFC 8785 canonical receipt with signatures omitted.",
+      "$ref": "#/$defs/sha256Digest"
+    },
+    "limitations": {
+      "description": "Honesty entries for this receipt. Must include registered_values_only, mediation_only_mcp_traffic, and local_approval_not_identity. Include no_anti_truncation_without_pinned_checkpoint when no pinned checkpoint applies.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "signatures": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/signature"
+      }
+    },
+    "approval_ref": {
+      "description": "Present when an approval, declassification, or approval-backed decision is recorded.",
+      "type": "object",
+      "required": [
+        "approval_id",
+        "scope",
+        "method",
+        "approved_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "approval_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "enum": [
+            "call",
+            "session",
+            "value"
+          ]
+        },
+        "method": {
+          "description": "Local approval method, e.g. tty:local-user.",
+          "type": "string",
+          "minLength": 1
+        },
+        "approved_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "declassified_rule": {
+          "description": "Rule identifier or registered value ref that the approval declassified.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "degraded_reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "mode": {
+      "description": "Proxy operating mode in effect for this decision.",
+      "enum": [
+        "audit",
+        "observe",
+        "enforce"
+      ]
+    }
+  },
+  "$defs": {
+    "sha256Digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "sha256Raw": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "trust": {
+      "enum": [
+        "system",
+        "user",
+        "tool_output",
+        "external_content"
+      ]
+    },
+    "egressExtraction": {
+      "type": "object",
+      "required": [
+        "host",
+        "scheme",
+        "source_field",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scheme": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_field": {
+          "description": "Field path where the destination or sink was found, e.g. arguments.url.",
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "url",
+            "markdown_image",
+            "markdown_link",
+            "email",
+            "shell"
+          ]
+        }
+      }
+    },
+    "signature": {
+      "type": "object",
+      "required": [
+        "keyid",
+        "sig",
+        "alg",
+        "dsse_pae"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "keyid": {
+          "description": "Local signing key identifier, e.g. k_01.",
+          "type": "string",
+          "minLength": 1
+        },
+        "sig": {
+          "description": "Ed25519 signature over DSSE PAE of the payload, standard base64 or lowercase hex.",
+          "type": "string",
+          "pattern": "^([A-Za-z0-9+/]{86}==|[0-9a-f]{128})$"
+        },
+        "alg": {
+          "const": "Ed25519"
+        },
+        "dsse_pae": {
+          "description": "Signature input uses DSSE Pre-Authentication Encoding.",
+          "const": true
+        }
+      }
+    }
+  }
+}

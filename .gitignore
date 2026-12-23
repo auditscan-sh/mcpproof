@@ -1,0 +1,33 @@
+# Build outputs
+/mcpproof
+/mcpproof.exe
+/dist/
+/bin/
+*.test
+*.out
+coverage.out
+coverage.html
+
+# Local runtime state
+.mcpproof/
+*.log
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Tool caches and editor state
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+node_modules/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

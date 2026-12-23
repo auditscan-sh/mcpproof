@@ -1,0 +1,89 @@
+{
+  "schema": "mcpproof/mcp.lock/v1",
+  "lock_version": 1,
+  "generated_by": "mcpproof/0.1.0",
+  "generated_at": "2026-01-15T10:00:00Z",
+  "servers": {
+    "notes": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@example/notes-mcp@1.2.3"
+      ],
+      "identity": {
+        "server_name": "notes",
+        "server_version": "1.2.3",
+        "protocol_versions": [
+          "2025-06-18"
+        ],
+        "source_digest": "sha256:49be7ccfb7db5413bd857c1d8abca0126cf9c212b694ac92c21a66d48e1019a2",
+        "package": {
+          "ecosystem": "npm",
+          "name": "@example/notes-mcp",
+          "version": "1.2.3",
+          "integrity": "sha512-EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEQ=="
+        }
+      },
+      "approved": {
+        "by": "local-user",
+        "at": "2026-01-15T10:00:00Z",
+        "method": "tty:local-user"
+      },
+      "tools": [
+        {
+          "name": "notes_search",
+          "title": "Search notes",
+          "description_hash": "sha256:fb0db53e0c9f5b3cb1312179d0d23642f88850711e7154e204b723dbc6daaf9b",
+          "input_schema_hash": "sha256:c19e996f0755633770deb56b2dc34b8f41b49f05460959fff39bbab185795bb0",
+          "output_schema_hash": "sha256:64a684827c7c66999e6c491c5097ea978d301c7e59491166575b0a890d9bb505",
+          "annotations_hash": "sha256:36258c9e3d7ece73d70f0669c319d87d5970e060517e76ac5a677590fbfbbb8f",
+          "canonical_hash": "sha256:be104c3e99c37ec76f324456285dbc5289acc84187ba64d3b6a89a4c54e4ab4d",
+          "annotations_observed": {
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "approval": {
+            "approved_at": "2026-01-15T10:00:00Z",
+            "method": "tty:local-user",
+            "by_ref": "apr_0123456789abcdef"
+          }
+        }
+      ],
+      "resources": [
+        {
+          "uri": "notes://readme",
+          "name": "readme",
+          "mime_type": "text/markdown",
+          "description_hash": "sha256:6260306e9435bbfb65cf0757b3be20a92c95786fc9533907228fbf0b4c82c087",
+          "annotations_hash": "sha256:57b6c8569188ed9bdd5d06536228089cceba0b0de2dffe59752e33ff148ea6b6",
+          "canonical_hash": "sha256:72376456f644fa92ff240d8fb91be90a54fc5b4657897ab4a065c42f07997c86"
+        }
+      ],
+      "prompts": [
+        {
+          "name": "summarize",
+          "description_hash": "sha256:cf3078d583670d1da1e2e74bd02409de236b15708ce30626f061013602edf2af",
+          "canonical_hash": "sha256:2dbc2f0950ad0df8f38daa7421f2f17481c970ad1e2086cadeaedc2256102abf"
+        }
+      ],
+      "analyzers": [
+        {
+          "id": "capability-scan",
+          "version": "0.1.0",
+          "evidence_digest": "sha256:9dee5712e6f170d26968a9db5de08e336b17b221e32a254c3762c75b09a454d2",
+          "attestation_digest": "sha256:9c0951fd36b3e2c8352c658503decab0a31070ac43861ddd172a0b1cc58c3996",
+          "attestation_schema": "example/attestation/v2",
+          "key_fingerprint": "sha256:2c67d1d2a7cac43a46dd520576e5caa5c59170ce211f25d3e5b8d1acd396845b",
+          "observed_at": "2026-01-15T09:59:00Z"
+        }
+      ]
+    }
+  },
+  "integrity": {
+    "checksum": "sha256:96114b08023681f1ab5e5fe0291baa7b9427e352cbbddc5ec2259be9a3eeb273",
+    "note": "Self-integrity only: detects accidental modification of this lock file. Not authentication and not a signature."
+  }
+}

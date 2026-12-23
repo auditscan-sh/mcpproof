@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mcpproof/policy/v1",
+  "title": "MCPProof policy v1",
+  "description": "Local policy evaluated against normalized facts from AgentWire events and the lock. Inputs are normalized facts only; evaluation reads no wall clock, no network, no randomness, and no implicit environment.",
+  "$comment": "Rule expressions in rules[].when are opaque CEL strings in v1. The built-in evaluator is the primary evaluation path; CEL evaluation is optional. Secrets are referenced through registry value refs; literal secret values never appear in a policy.",
+  "type": "object",
+  "required": [
+    "schema",
+    "policy_version",
+    "name",
+    "defaults",
+    "egress",
+    "secrets",
+    "tools",
+    "approvals"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "mcpproof/policy/v1"
+    },
+    "policy_version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "defaults": {
+      "type": "object",
+      "required": [
+        "decision",
+        "on_error",
+        "on_ledger_failure"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "description": "Decision when no tool entry or rule matches.",
+          "enum": [
+            "allow",
+            "deny",
+            "require_approval"
+          ]
+        },
+        "on_error": {
+          "description": "Decision when policy evaluation errors. deny is recommended.",
+          "enum": [
+            "deny",
+            "allow_degraded"
+          ]
+        },
+        "on_ledger_failure": {
+          "description": "Decision when the receipt cannot be appended to the ledger.",
+          "enum": [
+            "deny"
+          ]
+        }
+      }
+    },
+    "egress": {
+      "type": "object",
+      "required": [
+        "allow_hosts",
+        "deny_private_ranges",
+        "deny_link_previews",
+        "deny_shell_redirects"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "allow_hosts": {
+          "description": "Allowed hostname patterns, e.g. api.example.com or *.example.org. An empty list allows no hosts.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "deny_private_ranges": {
+          "type": "boolean"
+        },
+        "deny_link_previews": {
+          "type": "boolean"
+        },
+        "deny_shell_redirects": {
+          "type": "boolean"
+        }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "required": [
+        "registry_id",
+        "registry_digest",
+        "value_ref_mode"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "registry_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "registry_digest": {
+          "$ref": "#/$defs/sha256Digest"
+        },
+        "value_ref_mode": {
+          "description": "How registered secret values are represented in projections and receipts.",
+          "enum": [
+            "hmac_sha256",
+            "opaque_id"
+          ]
+        }
+      }
+    },
+    "tools": {
+      "description": "Map of tool name to tool policy entry.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/toolPolicy"
+      }
+    },
+    "approvals": {
+      "type": "object",
+      "required": [
+        "scope",
+        "default_ttl_seconds",
+        "require_local_method"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "description": "Default scope of an approval.",
+          "enum": [
+            "call",
+            "session",
+            "value"
+          ]
+        },
+        "default_ttl_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "require_local_method": {
+          "description": "Approval method that must be local to the host, e.g. tty:local-user.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rule"
+      }
+    }
+  },
+  "$defs": {
+    "sha256Digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "toolPolicy": {
+      "type": "object",
+      "required": [
+        "effect",
+        "privileged",
+        "require_approval_when_untrusted"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "effect": {
+          "description": "Primary effect class of the tool.",
+          "enum": [
+            "read",
+            "write",
+            "exec",
+            "net",
+            "delete"
+          ]
+        },
+        "privileged": {
+          "type": "boolean"
+        },
+        "allow_without_approval": {
+          "description": "When true, an unprivileged tool may run without approval under the stated conditions. Absent means the default applies.",
+          "type": "boolean"
+        },
+        "require_approval_when_untrusted": {
+          "description": "Require approval when any input label has trust other than system or user.",
+          "type": "boolean"
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "required": [
+        "id",
+        "when",
+        "decision",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "when": {
+          "description": "CEL expression as an opaque string in v1. Evaluated only by an optional CEL engine; the built-in evaluator handles the base rule set.",
+          "type": "string",
+          "minLength": 1
+        },
+        "decision": {
+          "enum": [
+            "allow",
+            "deny",
+            "redact",
+            "require_approval"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

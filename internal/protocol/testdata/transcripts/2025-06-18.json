@@ -1,0 +1,50 @@
+{
+  "revision": "2025-06-18",
+  "exchanges": [
+    {
+      "note": "initialize",
+      "client": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"mcpproof-conformance\",\"version\":\"0\"}}}",
+      "server": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{\"listChanged\":false},\"resources\":{}},\"serverInfo\":{\"name\":\"fixture\",\"version\":\"0.1.0\"}}}"
+    },
+    {
+      "note": "initialized notification",
+      "client": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+      "server": ""
+    },
+    {
+      "note": "tools/list",
+      "client": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}",
+      "server": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"echo\",\"description\":\"Return the provided text unchanged.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false}},{\"name\":\"notes.write\",\"description\":\"Store a note body under a key.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"body\":{\"type\":\"string\"}},\"required\":[\"key\",\"body\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false}}]}}"
+    },
+    {
+      "note": "tools/call echo",
+      "client": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}",
+      "server": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}],\"isError\":false}}"
+    },
+    {
+      "note": "tools/call unknown tool",
+      "client": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"missing.tool\",\"arguments\":{}}}",
+      "server": "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"unknown tool: missing.tool\"}],\"isError\":true}}"
+    },
+    {
+      "note": "tools/call invalid params",
+      "client": "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{}}}",
+      "server": "{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32602,\"message\":\"missing required argument: text\"}}"
+    },
+    {
+      "note": "ping",
+      "client": "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"ping\"}",
+      "server": "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{}}"
+    },
+    {
+      "note": "unknown method",
+      "client": "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"no/such/method\"}",
+      "server": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"method not found: no/such/method\"}}"
+    },
+    {
+      "note": "cancelled notification",
+      "client": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":99,\"reason\":\"done\"}}",
+      "server": ""
+    }
+  ]
+}

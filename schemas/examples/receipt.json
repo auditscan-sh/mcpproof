@@ -1,0 +1,64 @@
+{
+  "schema": "mcpproof/receipt/v1",
+  "receipt_id": "rcpt_0123456789abcdef",
+  "session_id": "sess_01",
+  "seq": 1,
+  "timestamp": "2026-01-15T10:00:01Z",
+  "event_hash": "d08ab2e8f9dd2fc4f41aedd87f35f2c44c1718b04aebb2e57296f5d9d959b61d",
+  "decision": "require_approval",
+  "matched_rules": [
+    "notes_delete",
+    "privileged_tool"
+  ],
+  "policy_digest": "sha256:904dee3cb0c82b8d33ab29939237a85871bd90e20d78947a1d97756da09a2e6f",
+  "registry_digest": "sha256:10cbbbf9295160d6c44b40ce2ddf187d4c4b98075d33d7e084b8e2ef8e0dfcbc",
+  "lock_digest": "sha256:ba404b7583c2806581e39f5513fb56d5472ab90d9201fa482032513bd660a259",
+  "manifest_digest": "sha256:67e8046d719c5d77017d65313f31a123b32682433f53ea6c8d5556695ff80d55",
+  "labels_summary": {
+    "trust": [
+      "user",
+      "tool_output"
+    ],
+    "sensitivity_classes": [
+      "pii"
+    ]
+  },
+  "value_refs": [
+    "vref_0123456789ab",
+    "2c67d1d2a7cac43a46dd520576e5caa5c59170ce211f25d3e5b8d1acd396845b"
+  ],
+  "egress_extractions": [
+    {
+      "host": "api.example.com",
+      "scheme": "https",
+      "source_field": "arguments.url",
+      "kind": "url"
+    }
+  ],
+  "enforcing": true,
+  "degraded": false,
+  "prev_hash": null,
+  "hash": "sha256:5afc1e2da466725f1dda9ef16faef9ee9686db77d30dd3081c06677f78a8048a",
+  "limitations": [
+    "registered_values_only",
+    "mediation_only_mcp_traffic",
+    "local_approval_not_identity",
+    "no_anti_truncation_without_pinned_checkpoint"
+  ],
+  "signatures": [
+    {
+      "keyid": "k_01",
+      "sig": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+      "alg": "Ed25519",
+      "dsse_pae": true
+    }
+  ],
+  "approval_ref": {
+    "approval_id": "apr_0123456789abcdef",
+    "scope": "call",
+    "method": "tty:local-user",
+    "approved_at": "2026-01-15T10:00:01Z",
+    "expires_at": "2026-01-15T10:02:01Z"
+  },
+  "mode": "enforce"
+}

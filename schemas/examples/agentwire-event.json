@@ -1,0 +1,41 @@
+{
+  "schema": "mcpproof/agentwire/v1",
+  "kind": "request",
+  "direction": "client_to_server",
+  "transport": "stdio",
+  "session_id": "sess_01",
+  "seq": 0,
+  "event_id": "aw_0123456789abcdef",
+  "timestamp_ms": 1768471201000,
+  "method": "tools/call",
+  "jsonrpc_id": 1,
+  "raw_sha256": "c616f235e6f3e49e1a65fa9458bcd1d4a669ac486022855391aa650630fab949",
+  "raw_size": 118,
+  "message": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": {
+      "name": "notes_search",
+      "arguments": {
+        "query": "quarterly report"
+      }
+    }
+  },
+  "projection": {
+    "method": "tools/call",
+    "tool_name": "notes_search",
+    "arguments": {
+      "query": "quarterly report"
+    },
+    "params_meta": {
+      "progressToken": "tok_01"
+    },
+    "labels": {
+      "trust": "user",
+      "sensitivity": [
+        "vref_0123456789ab"
+      ]
+    }
+  }
+}

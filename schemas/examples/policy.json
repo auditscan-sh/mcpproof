@@ -1,0 +1,56 @@
+{
+  "schema": "mcpproof/policy/v1",
+  "policy_version": 1,
+  "name": "default-deny",
+  "defaults": {
+    "decision": "require_approval",
+    "on_error": "deny",
+    "on_ledger_failure": "deny"
+  },
+  "egress": {
+    "allow_hosts": [
+      "api.example.com",
+      "*.example.org"
+    ],
+    "deny_private_ranges": true,
+    "deny_link_previews": true,
+    "deny_shell_redirects": true
+  },
+  "secrets": {
+    "registry_id": "reg_local",
+    "registry_digest": "sha256:10cbbbf9295160d6c44b40ce2ddf187d4c4b98075d33d7e084b8e2ef8e0dfcbc",
+    "value_ref_mode": "hmac_sha256"
+  },
+  "tools": {
+    "notes_search": {
+      "effect": "read",
+      "privileged": false,
+      "allow_without_approval": true,
+      "require_approval_when_untrusted": false
+    },
+    "notes_delete": {
+      "effect": "delete",
+      "privileged": true,
+      "require_approval_when_untrusted": true
+    }
+  },
+  "approvals": {
+    "scope": "call",
+    "default_ttl_seconds": 120,
+    "require_local_method": "tty:local-user"
+  },
+  "rules": [
+    {
+      "id": "deny-untrusted-delete",
+      "when": "tool.name == 'notes_delete' && labels.trust == 'tool_output'",
+      "decision": "deny",
+      "reason": "Tool output cannot authorize deletion."
+    },
+    {
+      "id": "redact-email-egress",
+      "when": "egress.kind == 'email'",
+      "decision": "redact",
+      "reason": "Email addresses are redacted before the ledger."
+    }
+  ]
+}
