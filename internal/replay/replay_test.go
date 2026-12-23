@@ -76,6 +76,8 @@ func (r *replayer) facts(tool string, trust facts.Trust) facts.Facts {
 		EgressExtractions:  []facts.EgressExtraction{},
 		ClockTS:            "2026-12-23T10:00:00Z",
 		ApprovalState:      facts.ApprovalState{PriorApprovals: []facts.Approval{}},
+		CallDigest:         "sha256:" + strings.Repeat("d", 64),
+		SessionID:          "sess_replay",
 		PolicyDigest:       r.digest,
 		RegistryDigest:     r.reg.Digest(),
 		LockDigest:         "sha256:" + strings.Repeat("a", 64),
@@ -175,6 +177,45 @@ func TestReplayApprovalBackedAllow(t *testing.T) {
 	}
 	if sum.Results[0].Status != StatusEvent || sum.Results[1].Status != StatusMatch {
 		t.Fatalf("unexpected statuses: %+v", sum.Results)
+	}
+}
+
+func TestReplayApprovalScopeSubject(t *testing.T) {
+	r := newReplayer(t)
+	ref := &evidence.ApprovalRef{
+		ApprovalID: "apr_scope", Scope: "call", Method: "tty:local-user",
+		ApprovedAt: "2026-12-23T10:00:00Z", ExpiresAt: "2026-12-23T10:01:00Z",
+	}
+	f1 := r.facts("write_note", facts.TrustToolOutput)
+	r.add("approve", []string{"I3.untrusted_privileged"}, f1, ref)
+	f2 := f1
+	f2.CallDigest = "sha256:" + strings.Repeat("e", 64)
+	r.add("allow", []string{"I3.untrusted_privileged"}, f2, ref)
+	sum := r.run()
+	if sum.OK || sum.Events != 1 || sum.Mismatched != 1 || sum.Results[1].Status != StatusMismatch {
+		t.Fatalf("call-scoped approval reused across call digests: %+v", sum)
+	}
+	if !strings.Contains(sum.Results[1].Reason, "call-scoped") {
+		t.Fatalf("unexpected reason: %q", sum.Results[1].Reason)
+	}
+
+	// A value-scoped approval only backs the same value subject.
+	r2 := newReplayer(t)
+	vref := &evidence.ApprovalRef{
+		ApprovalID: "apr_value", Scope: "value", Method: "tty:local-user",
+		ApprovedAt: "2026-12-23T10:00:00Z", ExpiresAt: "2026-12-23T10:01:00Z",
+		DeclassifiedRule: "I2.secret_egress",
+	}
+	vf := r2.facts("echo", facts.TrustUser)
+	vf.SensitivityRefs = []string{"vref_aaaaaaaaaaaa"}
+	vf.EgressExtractions = []facts.EgressExtraction{{Host: "api.example.com", Scheme: "https", SourceField: "arguments.text", Kind: "url"}}
+	r2.add("declassify", []string{"I2.secret_egress"}, vf, vref)
+	vf2 := vf
+	vf2.SensitivityRefs = []string{"vref_bbbbbbbbbbbb"}
+	r2.add("allow", []string{"I2.secret_egress"}, vf2, vref)
+	sum2 := r2.run()
+	if sum2.OK || sum2.Events != 1 || sum2.Mismatched != 1 {
+		t.Fatalf("value-scoped approval reused for other value: %+v", sum2)
 	}
 }
 

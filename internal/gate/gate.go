@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/auditscan-sh/mcpproof/internal/approvals"
 	"github.com/auditscan-sh/mcpproof/internal/evidence"
 	"github.com/auditscan-sh/mcpproof/internal/facts"
 	"github.com/auditscan-sh/mcpproof/internal/jcs"
@@ -22,6 +23,7 @@ import (
 	"github.com/auditscan-sh/mcpproof/internal/lockfile"
 	"github.com/auditscan-sh/mcpproof/internal/policy"
 	"github.com/auditscan-sh/mcpproof/internal/registry"
+	"github.com/auditscan-sh/mcpproof/internal/transcript"
 	"github.com/auditscan-sh/mcpproof/internal/wire"
 )
 
@@ -58,17 +60,19 @@ type Approver func(ApprovalRequest) (ApprovalResponse, error)
 
 // Config assembles a Gate.
 type Config struct {
-	Lock      *lockfile.Lock
-	ServerID  string
-	Policy    *policy.Policy
-	Registry  *registry.Registry
-	Mode      string
-	Log       *evidence.DecisionLog
-	Signer    *evidence.Signer
-	SessionID string
-	Clock     func() time.Time
-	Approver  Approver
-	Stderr    io.Writer
+	Lock       *lockfile.Lock
+	ServerID   string
+	Policy     *policy.Policy
+	Registry   *registry.Registry
+	Mode       string
+	Log        *evidence.DecisionLog
+	Signer     *evidence.Signer
+	SessionID  string
+	Clock      func() time.Time
+	Approver   Approver
+	Approvals  *approvals.Store
+	Transcript *transcript.Store
+	Stderr     io.Writer
 }
 
 // Action is the outcome of handling one frame.
@@ -93,6 +97,8 @@ type Gate struct {
 	sessionID      string
 	clock          func() time.Time
 	approver       Approver
+	approvals      *approvals.Store
+	transcript     *transcript.Store
 	stderr         io.Writer
 	watermark      facts.Trust
 	pending        map[string]string
@@ -190,6 +196,8 @@ func New(cfg Config) (*Gate, error) {
 		sessionID:      sessionID,
 		clock:          clock,
 		approver:       cfg.Approver,
+		approvals:      cfg.Approvals,
+		transcript:     cfg.Transcript,
 		stderr:         stderr,
 		watermark:      facts.TrustSystem,
 		pending:        make(map[string]string),
@@ -232,102 +240,40 @@ func (g *Gate) HandleClient(frame []byte) (Action, error) {
 	return Action{Forward: frame}, nil
 }
 
+func (g *Gate) extractContext(clockTS string, prior []facts.Approval) ExtractContext {
+	return ExtractContext{
+		Mode: g.mode, Policy: g.policy, Registry: g.registry, Server: g.server,
+		LockedSnapshot: g.lockedSnap, SessionID: g.sessionID, Watermark: g.watermark,
+		PriorApprovals: prior, ClockTS: clockTS,
+		PolicyDigest: g.policyDigest, RegistryDigest: g.registryDigest,
+		LockDigest: g.lockDigest, ManifestDigest: g.manifestDigest,
+	}
+}
+
 func (g *Gate) handleToolCallLocked(frame []byte, msg *wire.Message, idKey string) (Action, error) {
-	var params map[string]json.RawMessage
-	if len(msg.Params) == 0 || json.Unmarshal(msg.Params, &params) != nil {
-		return Action{Forward: frame}, nil
-	}
-	var toolName string
-	if rawName, ok := params["name"]; ok {
-		_ = json.Unmarshal(rawName, &toolName)
-	}
-	if strings.TrimSpace(toolName) == "" {
-		return Action{Forward: frame}, nil
-	}
-	args := params["arguments"]
-
-	// Lock lookup: unknown tool or drift is denied by I1.
-	drift := facts.Drift{Status: "none", Kinds: []string{}}
-	lockedTool, pinned := lookupTool(g.server.Tools, toolName)
-	if !pinned {
-		drift = facts.Drift{Status: "drift", Kinds: []string{string(lock.DriftToolAdded)}}
-	}
-
-	// Tool policy classification.
-	tp, found := g.policy.Tools[toolName]
-	effectClass := "unclassified"
-	privileged := true
-	if found {
-		effectClass = tp.Effect
-		privileged = tp.Privileged
-	}
-
-	// Protocol-visible strings: tool name and all arguments strings.
-	var stringsIn []facts.NamedString
-	stringsIn = append(stringsIn, facts.NamedString{Path: "name", Value: toolName})
-	argStrings, err := facts.CollectArguments(args)
-	if err != nil {
-		return Action{Forward: frame}, nil
-	}
-	stringsIn = append(stringsIn, argStrings...)
-
-	refSet := map[string]struct{}{}
-	classSet := map[string]struct{}{}
-	for _, s := range stringsIn {
-		refs, classes := g.registry.MatchString(s.Value)
-		for _, r := range refs {
-			refSet[r] = struct{}{}
-		}
-		for _, c := range classes {
-			classSet[c] = struct{}{}
-		}
-	}
-	refs := sortedKeys(refSet)
-	classes := sortedKeys(classSet)
-	egress := facts.ExtractEgress(stringsIn)
-	if egress == nil {
-		egress = []facts.EgressExtraction{}
-	}
-
 	now := g.clock().UTC()
 	nowText := now.Format(time.RFC3339)
-	argsTrust := facts.TrustUser
-	callTrust := facts.JoinTrust(argsTrust, g.watermark)
-	if !pinned {
-		// Unknown tool has no lock record; use conservative labels.
+	priorApprovals := []facts.Approval{}
+	if g.approvals != nil {
+		priorApprovals = g.approvals.Facts()
 	}
-	var annotations json.RawMessage
-	if pinned && lockedTool.AnnotationsObserved != nil {
-		if b, err := json.Marshal(lockedTool.AnnotationsObserved); err == nil {
-			annotations = b
-		}
+	ctx := g.extractContext(nowText, priorApprovals)
+	plan, err := ExtractToolCall(ctx, msg)
+	if err != nil {
+		return Action{}, err
 	}
+	if !plan.OK {
+		return Action{Forward: frame}, nil
+	}
+	toolName := plan.ToolName
+	f := plan.Facts
+	outcome := plan.Outcome
+	effectClass := plan.EffectClass
+	callTrust := plan.Trust
+	refs := plan.ValueRefs
+	classes := plan.Classes
+	egress := plan.Egress
 
-	toolNameCopy := toolName
-	f := facts.Facts{
-		Schema:             facts.SchemaV1,
-		Mode:               g.mode,
-		Operation:          "tools/call",
-		ToolName:           &toolNameCopy,
-		Drift:              drift,
-		EffectClass:        effectClass,
-		Privileged:         privileged,
-		Trust:              callTrust,
-		TrustInputs:        facts.TrustInputs{Arguments: argsTrust, SessionWatermark: g.watermark},
-		SensitivityRefs:    refs,
-		SensitivityClasses: classes,
-		EgressExtractions:  egress,
-		Annotations:        annotations,
-		AnnotationFlip:     false,
-		ClockTS:            nowText,
-		ApprovalState:      facts.ApprovalState{PriorApprovals: []facts.Approval{}},
-		PolicyDigest:       g.policyDigest,
-		RegistryDigest:     g.registryDigest,
-		LockDigest:         g.lockDigest,
-		ManifestDigest:     g.manifestDigest,
-	}
-
-	outcome := policy.Evaluate(g.policy, f)
 	factsJSON, err := json.Marshal(f)
 	if err != nil {
 		return Action{}, err
@@ -378,6 +324,13 @@ func (g *Gate) handleToolCallLocked(frame []byte, msg *wire.Message, idKey strin
 		if err != nil {
 			return nil, err
 		}
+		if err := g.appendTranscript(r, transcript.Record{
+			Direction: "client", Operation: "tools/call", Frame: append([]byte(nil), frame...),
+			ClockTS: ctx.ClockTS, Mode: g.mode, WatermarkBefore: ctx.Watermark,
+			PriorApprovals: append([]facts.Approval(nil), priorApprovals...),
+		}); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrLedgerUnavailable, err)
+		}
 		if err := g.log.Append(evidence.DecisionEntry{Receipt: *r, Facts: factsJSON}); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrLedgerUnavailable, err)
 		}
@@ -389,52 +342,75 @@ func (g *Gate) handleToolCallLocked(frame []byte, msg *wire.Message, idKey strin
 		return Action{ClientReplies: [][]byte{wire.ErrorResponse(msg.ID, code, message)}}
 	}
 
+	finish := func(forward []byte, decision string, ref *evidence.ApprovalRef) (Action, error) {
+		_, aerr := g.appendWithObserveFallback(appendReceipt, decision, ref)
+		g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
+		g.pending[idKey] = "tools/call"
+		if g.mode == ModeObserve {
+			return Action{Forward: frame}, nil
+		}
+		if aerr != nil {
+			return clientError(CodeLedgerUnavailable, "LEDGER_UNAVAILABLE"), aerr
+		}
+		return Action{Forward: forward}, nil
+	}
+	methodValid := func(m string) string {
+		if m == "" {
+			m = g.policy.Approvals.RequireLocalMethod
+		}
+		if m != g.policy.Approvals.RequireLocalMethod {
+			return ""
+		}
+		return m
+	}
+
+	if outcome.Decision == "redact" {
+		if g.mode == ModeObserve {
+			return finish(frame, "redact", nil)
+		}
+		redacted, rerr := g.redactFrame(frame)
+		if rerr != nil {
+			return clientError(CodePolicyDenied, "policy denied: redaction failed"), nil
+		}
+		return finish(redacted, "redact", nil)
+	}
+
 	if outcome.Decision == "deny" {
-		// I2 denies secret egress unless the operator records a scoped
-		// declassification approval. Other denies have no approval route.
-		if g.mode == ModeEnforce && len(outcome.MatchedRules) > 0 && outcome.MatchedRules[0] == "I2.secret_egress" && g.approver != nil {
-			resp, aerr := g.approver(ApprovalRequest{
-				Tool:    toolName,
-				Rule:    "I2.secret_egress",
-				Reason:  outcome.Reason,
-				Summary: fmt.Sprintf("declassify registered value egress for tool %s; %s", toolName, outcome.Reason),
-			})
-			method := ""
-			if aerr == nil && resp.Approved {
-				method = resp.Method
-				if method == "" {
-					method = g.policy.Approvals.RequireLocalMethod
-				}
-				if method != g.policy.Approvals.RequireLocalMethod {
-					method = ""
-				}
+		rule := ""
+		if len(outcome.MatchedRules) > 0 {
+			rule = outcome.MatchedRules[0]
+		}
+		if g.mode == ModeEnforce && rule == "I2.secret_egress" {
+			if _, ref, ok := g.storedApproval(rule, f, toolName, now); ok {
+				return finish(frame, "allow", ref)
 			}
-			if method != "" {
-				approvalID, idErr := randomApprovalID()
-				if idErr != nil {
-					return Action{}, idErr
+			if g.approver != nil {
+				resp, aerr := g.approver(ApprovalRequest{
+					Tool: toolName, Rule: rule, Reason: outcome.Reason,
+					Summary: fmt.Sprintf("declassify registered value egress for tool %s; %s", toolName, outcome.Reason),
+				})
+				if aerr == nil && resp.Approved && methodValid(resp.Method) != "" {
+					method := methodValid(resp.Method)
+					approvalID, idErr := randomApprovalID()
+					if idErr != nil {
+						return Action{}, idErr
+					}
+					ref := &evidence.ApprovalRef{
+						ApprovalID: approvalID, Scope: g.policy.Approvals.Scope,
+						Method: method, ApprovedAt: nowText, DeclassifiedRule: rule,
+					}
+					ref.ExpiresAt = g.expiresAt(now)
+					decR, err := appendReceipt("declassify", ref)
+					if err != nil {
+						g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
+						return clientError(CodeLedgerUnavailable, "LEDGER_UNAVAILABLE"), err
+					}
+					if err := g.persistApproval("declassify", rule, g.approvalSubject(f, toolName), method, nowText, ref.ExpiresAt, approvalID, rule, decR.ReceiptID); err != nil {
+						g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
+						return clientError(CodeLedgerUnavailable, "LEDGER_UNAVAILABLE"), err
+					}
+					return finish(frame, "allow", ref)
 				}
-				ref := &evidence.ApprovalRef{
-					ApprovalID:       approvalID,
-					Scope:            g.policy.Approvals.Scope,
-					Method:           method,
-					ApprovedAt:       nowText,
-					DeclassifiedRule: "I2.secret_egress",
-				}
-				if g.policy.Approvals.DefaultTTLSeconds > 0 {
-					ref.ExpiresAt = now.Add(time.Duration(g.policy.Approvals.DefaultTTLSeconds) * time.Second).UTC().Format(time.RFC3339)
-				}
-				if _, err := appendReceipt("declassify", ref); err != nil {
-					g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
-					return clientError(CodeLedgerUnavailable, "LEDGER_UNAVAILABLE"), err
-				}
-				if _, err := appendReceipt("allow", ref); err != nil {
-					g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
-					return clientError(CodeLedgerUnavailable, "LEDGER_UNAVAILABLE"), err
-				}
-				g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
-				g.pending[idKey] = "tools/call"
-				return Action{Forward: frame}, nil
 			}
 		}
 		_, aerr := g.appendWithObserveFallback(appendReceipt, "deny", nil)
@@ -451,33 +427,25 @@ func (g *Gate) handleToolCallLocked(frame []byte, msg *wire.Message, idKey strin
 
 	if outcome.Decision == "require_approval" {
 		if g.mode == ModeObserve {
-			_, aerr := g.appendWithObserveFallback(appendReceipt, "require_approval", nil)
-			if aerr != nil {
-				fmt.Fprintf(g.stderr, "mcpproof: observe mode: %v\n", aerr)
-			}
-			g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
-			g.pending[idKey] = "tools/call"
-			return Action{Forward: frame}, nil
+			return finish(frame, "require_approval", nil)
+		}
+		rule := ""
+		if len(outcome.MatchedRules) > 0 {
+			rule = outcome.MatchedRules[0]
+		}
+		if _, ref, ok := g.storedApproval(rule, f, toolName, now); ok {
+			return finish(frame, "allow", ref)
 		}
 		var approved bool
 		var method string
 		if g.approver != nil {
 			resp, aerr := g.approver(ApprovalRequest{
-				Tool:    toolName,
-				Rule:    strings.Join(outcome.MatchedRules, ","),
-				Reason:  outcome.Reason,
+				Tool: toolName, Rule: strings.Join(outcome.MatchedRules, ","), Reason: outcome.Reason,
 				Summary: fmt.Sprintf("tool %s (%s); %s", toolName, effectClass, outcome.Reason),
 			})
 			if aerr == nil && resp.Approved {
-				method = resp.Method
-				if method == "" {
-					method = g.policy.Approvals.RequireLocalMethod
-				}
-				if method == g.policy.Approvals.RequireLocalMethod {
-					approved = true
-				} else {
-					method = ""
-				}
+				method = methodValid(resp.Method)
+				approved = method != ""
 			}
 		}
 		if !approved {
@@ -492,40 +460,22 @@ func (g *Gate) handleToolCallLocked(frame []byte, msg *wire.Message, idKey strin
 		if err != nil {
 			return Action{}, err
 		}
-		ref := &evidence.ApprovalRef{
-			ApprovalID: approvalID,
-			Scope:      g.policy.Approvals.Scope,
-			Method:     method,
-			ApprovedAt: nowText,
-		}
-		if g.policy.Approvals.DefaultTTLSeconds > 0 {
-			ref.ExpiresAt = now.Add(time.Duration(g.policy.Approvals.DefaultTTLSeconds) * time.Second).UTC().Format(time.RFC3339)
-		}
-		if _, err := appendReceipt("approve", ref); err != nil {
+		ref := &evidence.ApprovalRef{ApprovalID: approvalID, Scope: g.policy.Approvals.Scope, Method: method, ApprovedAt: nowText}
+		ref.ExpiresAt = g.expiresAt(now)
+		approveR, err := appendReceipt("approve", ref)
+		if err != nil {
 			g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
 			return clientError(CodeLedgerUnavailable, "LEDGER_UNAVAILABLE"), err
 		}
-		if _, err := appendReceipt("allow", ref); err != nil {
+		if err := g.persistApproval("approve", rule, g.approvalSubject(f, toolName), method, nowText, ref.ExpiresAt, approvalID, "", approveR.ReceiptID); err != nil {
 			g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
 			return clientError(CodeLedgerUnavailable, "LEDGER_UNAVAILABLE"), err
 		}
-		g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
-		g.pending[idKey] = "tools/call"
-		return Action{Forward: frame}, nil
+		return finish(frame, "allow", ref)
 	}
 
 	// allow
-	_, aerr := g.appendWithObserveFallback(appendReceipt, "allow", nil)
-	g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
-	if g.mode == ModeObserve {
-		g.pending[idKey] = "tools/call"
-		return Action{Forward: frame}, nil
-	}
-	if aerr != nil {
-		return clientError(CodeLedgerUnavailable, "LEDGER_UNAVAILABLE"), aerr
-	}
-	g.pending[idKey] = "tools/call"
-	return Action{Forward: frame}, nil
+	return finish(frame, "allow", nil)
 }
 
 // appendWithObserveFallback runs append in enforce mode, while observe mode
@@ -579,73 +529,31 @@ func (g *Gate) HandleServer(frame []byte) (Action, error) {
 }
 
 func (g *Gate) handleToolsListLocked(frame []byte, msg *wire.Message) (Action, error) {
-	var result struct {
-		Tools []json.RawMessage `json:"tools"`
-	}
-	trust := facts.JoinTrust(g.watermark, facts.TrustExternalContent)
-	inputs := facts.TrustInputs{SessionWatermark: g.watermark, Content: facts.TrustExternalContent}
-	if err := json.Unmarshal(msg.Result, &result); err != nil || result.Tools == nil {
-		// Malformed tools/list result cannot match the pinned manifest.
-		return g.denyEventLocked(frame, msg, "tools/list", []string{"tool_list_invalid"}, trust, inputs)
-	}
-	hashes, err := lock.HashTools(result.Tools)
+	ctx := g.extractContext(g.clock().UTC().Format(time.RFC3339), nil)
+	f, kinds, ok, err := BuildToolsListEvent(ctx, msg)
 	if err != nil {
-		return g.denyEventLocked(frame, msg, "tools/list", []string{"tool_list_invalid"}, trust, inputs)
+		return Action{}, err
 	}
-	liveSnap, err := lock.NewSnapshot(g.server.Identity, hashes)
-	if err != nil {
-		return g.denyEventLocked(frame, msg, "tools/list", []string{"tool_list_invalid"}, trust, inputs)
-	}
-	classified := lock.Classify(g.lockedSnap, liveSnap)
-	if len(classified) == 0 {
+	if !ok {
 		return Action{Forward: frame}, nil
 	}
-	kindsSet := map[string]struct{}{}
-	for _, c := range classified {
-		kindsSet[string(c.Kind)] = struct{}{}
-	}
-	return g.denyEventLocked(frame, msg, "tools/list", sortedKeys(kindsSet), trust, inputs)
+	return g.denyEventLocked(frame, msg, "tools/list", kinds, f, ctx)
 }
 
 func (g *Gate) handleInitializeLocked(frame []byte, msg *wire.Message) (Action, error) {
-	var result struct {
-		ServerInfo struct {
-			Name    string `json:"name"`
-			Version string `json:"version"`
-		} `json:"serverInfo"`
+	ctx := g.extractContext(g.clock().UTC().Format(time.RFC3339), nil)
+	f, kinds, ok, err := BuildInitializeEvent(ctx, msg)
+	if err != nil {
+		return Action{}, err
 	}
-	if err := json.Unmarshal(msg.Result, &result); err != nil ||
-		result.ServerInfo.Name != g.server.Identity.ServerName ||
-		result.ServerInfo.Version != g.server.Identity.ServerVersion {
-		return g.denyEventLocked(frame, msg, "initialize", []string{"server_identity_changed"}, g.watermark,
-			facts.TrustInputs{SessionWatermark: g.watermark})
+	if !ok {
+		return Action{Forward: frame}, nil
 	}
-	return Action{Forward: frame}, nil
+	return g.denyEventLocked(frame, msg, "initialize", kinds, f, ctx)
 }
 
-func (g *Gate) denyEventLocked(frame []byte, msg *wire.Message, operation string, kinds []string, trust facts.Trust, inputs facts.TrustInputs) (Action, error) {
-	nowText := g.clock().UTC().Format(time.RFC3339)
-	f := facts.Facts{
-		Schema:             facts.SchemaV1,
-		Mode:               g.mode,
-		Operation:          operation,
-		ToolName:           nil,
-		Drift:              facts.Drift{Status: "drift", Kinds: kinds},
-		EffectClass:        "unclassified",
-		Privileged:         false,
-		Trust:              trust,
-		TrustInputs:        inputs,
-		SensitivityRefs:    []string{},
-		SensitivityClasses: []string{},
-		EgressExtractions:  []facts.EgressExtraction{},
-		AnnotationFlip:     false,
-		ClockTS:            nowText,
-		ApprovalState:      facts.ApprovalState{PriorApprovals: []facts.Approval{}},
-		PolicyDigest:       g.policyDigest,
-		RegistryDigest:     g.registryDigest,
-		LockDigest:         g.lockDigest,
-		ManifestDigest:     g.manifestDigest,
-	}
+func (g *Gate) denyEventLocked(frame []byte, msg *wire.Message, operation string, kinds []string, f facts.Facts, ctx ExtractContext) (Action, error) {
+	nowText := ctx.ClockTS
 	outcome := policy.Evaluate(g.policy, f)
 	factsJSON, err := json.Marshal(f)
 	if err != nil {
@@ -684,6 +592,17 @@ func (g *Gate) denyEventLocked(frame []byte, msg *wire.Message, operation string
 	}
 	if err := r.Sign(g.signer); err != nil {
 		return Action{}, err
+	}
+	if err := g.appendTranscript(r, transcript.Record{
+		Direction: "server", Operation: operation, Frame: append([]byte(nil), frame...),
+		ClockTS: ctx.ClockTS, Mode: g.mode, WatermarkBefore: ctx.Watermark, PendingMethod: operation,
+	}); err != nil {
+		err = fmt.Errorf("%w: %v", ErrLedgerUnavailable, err)
+		if g.mode == ModeObserve {
+			fmt.Fprintf(g.stderr, "mcpproof: observe mode: %v\n", err)
+		} else {
+			return Action{ClientReplies: [][]byte{wire.ErrorResponse(msg.ID, CodeLedgerUnavailable, "LEDGER_UNAVAILABLE")}}, err
+		}
 	}
 	appendErr := g.log.Append(evidence.DecisionEntry{Receipt: *r, Facts: factsJSON})
 	if appendErr != nil {

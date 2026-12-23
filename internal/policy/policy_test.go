@@ -264,6 +264,184 @@ func TestEvaluatePriorApproval(t *testing.T) {
 	}
 }
 
+func policyWith(t *testing.T, extra string) *Policy {
+	t.Helper()
+	p, err := Parse([]byte(validPolicyYAML + extra))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if err := p.BindRegistry("reg", "sha256:"+strings.Repeat("a", 64)); err != nil {
+		t.Fatalf("BindRegistry: %v", err)
+	}
+	return p
+}
+
+func TestCELRules(t *testing.T) {
+	p := policyWith(t, `
+rules:
+  - id: rule.deny_write_user
+    when: 'facts.tool_name == "write_note" && facts.trust == "user"'
+    decision: deny
+    reason: user writes disabled
+  - id: rule.allow_read_echo
+    when: 'facts.tool_name == "read_note" && facts.privileged == false'
+    decision: allow
+    reason: read allowed by rule
+`)
+	f := baseFacts(t, p)
+	f.ToolName = strPtr("write_note")
+	if out := Evaluate(p, f); out.Decision != "deny" || out.MatchedRules[0] != "rule.deny_write_user" || out.Reason != "user writes disabled" {
+		t.Fatalf("rule deny: %+v", out)
+	}
+	f = baseFacts(t, p)
+	if out := Evaluate(p, f); out.Decision != "allow" || out.MatchedRules[0] != "rule.allow_read_echo" {
+		t.Fatalf("rule allow: %+v", out)
+	}
+	// Hard I1 wins over a rule that would allow.
+	f = baseFacts(t, p)
+	f.Drift = facts.Drift{Status: "drift", Kinds: []string{"tool_added"}}
+	if out := Evaluate(p, f); out.Decision != "deny" || out.MatchedRules[0] != "I1.manifest_drift" {
+		t.Fatalf("I1 must precede rules: %+v", out)
+	}
+	// Hard I4 wins over rules.
+	f = baseFacts(t, p)
+	f.EgressExtractions = []facts.EgressExtraction{{Host: "evil.test", Scheme: "https", SourceField: "arguments.text", Kind: "url"}}
+	if out := Evaluate(p, f); out.Decision != "deny" || out.MatchedRules[0] != "I4.egress_allowlist" {
+		t.Fatalf("I4 must precede rules: %+v", out)
+	}
+}
+
+func TestCELRuleCompileAndRuntimeFailClosed(t *testing.T) {
+	if _, err := Parse([]byte(validPolicyYAML + `
+rules:
+  - id: bad
+    when: 'facts.tool_name == (('
+    decision: deny
+    reason: bad
+`)); err == nil {
+		t.Fatal("invalid CEL compiled")
+	}
+	p := policyWith(t, `
+rules:
+  - id: boom
+    when: '1 / 0 == 1'
+    decision: allow
+    reason: never
+`)
+	out := Evaluate(p, baseFacts(t, p))
+	if out.Decision != "deny" || out.MatchedRules[0] != "policy.rule_error" {
+		t.Fatalf("runtime CEL error must fail closed: %+v", out)
+	}
+	// A non-boolean rule result also fails closed.
+	p = policyWith(t, `
+rules:
+  - id: nonbool
+    when: 'facts.tool_name'
+    decision: allow
+    reason: never
+`)
+	out = Evaluate(p, baseFacts(t, p))
+	if out.Decision != "deny" || out.MatchedRules[0] != "policy.rule_error" {
+		t.Fatalf("non-bool CEL result must fail closed: %+v", out)
+	}
+}
+
+func redactionFacts(t *testing.T, p *Policy) facts.Facts {
+	t.Helper()
+	f := baseFacts(t, p)
+	f.SensitivityRefs = []string{"vref_0123456789ab"}
+	f.EgressExtractions = []facts.EgressExtraction{{Host: "api.example.com", Scheme: "https", SourceField: "arguments.text", Kind: "url"}}
+	return f
+}
+
+func TestRedactionDecision(t *testing.T) {
+	p := policyWith(t, "\nredaction:\n  enabled: true\n")
+	f := redactionFacts(t, p)
+	if out := Evaluate(p, f); out.Decision != "redact" || out.MatchedRules[0] != "I2.secret_egress" {
+		t.Fatalf("expected redact: %+v", out)
+	}
+	// Redaction never bypasses I4.
+	f.EgressExtractions = append(f.EgressExtractions, facts.EgressExtraction{Host: "evil.test", Scheme: "https", SourceField: "arguments.other", Kind: "url"})
+	if out := Evaluate(p, f); out.Decision != "deny" || out.MatchedRules[0] != "I4.egress_allowlist" {
+		t.Fatalf("I4 must beat redaction: %+v", out)
+	}
+	// Redaction never bypasses default-deny/unknown-tool policy.
+	f = redactionFacts(t, p)
+	f.ToolName = strPtr("unknown_tool")
+	if out := Evaluate(p, f); out.Decision != "deny" {
+		t.Fatalf("unknown tool must stay denied: %+v", out)
+	}
+	// Redaction never bypasses I3: approval of I3 would forward the raw secret.
+	f = redactionFacts(t, p)
+	f.ToolName = strPtr("write_note")
+	f.Trust = facts.TrustToolOutput
+	if out := Evaluate(p, f); out.Decision != "deny" || out.MatchedRules[0] != "I2.secret_egress" {
+		t.Fatalf("I3+secret egress must fail closed: %+v", out)
+	}
+	// A prior declassification approval still yields plain allow.
+	f = redactionFacts(t, p)
+	f.ApprovalState.PriorApprovals = []facts.Approval{{
+		ApprovalID: "apr_01", Scope: "value", Subject: "vref_0123456789ab", Method: "tty:local-user",
+		ApprovedAt: "2026-12-23T09:00:00Z", ExpiresAt: "2026-12-23T11:00:00Z", DeclassifiedRule: "I2.secret_egress",
+	}}
+	if out := Evaluate(p, f); out.Decision != "allow" || out.MatchedRules[0] != "policy.tool" {
+		t.Fatalf("declassification should allow: %+v", out)
+	}
+	// Rule deny wins over redaction; rule allow is still redacted.
+	pRuleDeny := policyWith(t, "\nredaction:\n  enabled: true\nrules:\n  - id: deny.echo\n    when: 'facts.tool_name == \"echo\"'\n    decision: deny\n    reason: no echo\n")
+	f = redactionFacts(t, pRuleDeny)
+	f.ToolName = strPtr("echo")
+	if out := Evaluate(pRuleDeny, f); out.Decision != "deny" || out.MatchedRules[0] != "deny.echo" {
+		t.Fatalf("rule deny should beat redaction: %+v", out)
+	}
+	pRuleAllow := policyWith(t, "\nredaction:\n  enabled: true\nrules:\n  - id: allow.echo\n    when: 'facts.tool_name == \"echo\"'\n    decision: allow\n    reason: echo ok\n")
+	f = redactionFacts(t, pRuleAllow)
+	f.ToolName = strPtr("echo")
+	if out := Evaluate(pRuleAllow, f); out.Decision != "redact" {
+		t.Fatalf("rule allow must not bypass I2 redaction: %+v", out)
+	}
+}
+
+func TestPriorApprovalCallAndSessionScopes(t *testing.T) {
+	p := testPolicy(t)
+	base := redactionFacts(t, p)
+	base.CallDigest = "sha256:" + strings.Repeat("1", 64)
+	base.SessionID = "sess_abc"
+	callApproval := facts.Approval{
+		ApprovalID: "apr_call", Scope: "call", Subject: base.CallDigest, Method: "tty:local-user",
+		ApprovedAt: "2026-12-23T09:00:00Z", ExpiresAt: "2026-12-23T11:00:00Z", DeclassifiedRule: "I2.secret_egress",
+	}
+	base.ApprovalState.PriorApprovals = []facts.Approval{callApproval}
+	if out := Evaluate(p, base); out.Decision != "allow" {
+		t.Fatalf("matching call approval should allow: %+v", out)
+	}
+	other := base
+	other.CallDigest = "sha256:" + strings.Repeat("2", 64)
+	if out := Evaluate(p, other); out.Decision != "deny" {
+		t.Fatalf("other call digest must not reuse call approval: %+v", out)
+	}
+	sessionApproval := facts.Approval{
+		ApprovalID: "apr_sess", Scope: "session", Subject: "sess_abc", Method: "tty:local-user",
+		ApprovedAt: "2026-12-23T09:00:00Z", ExpiresAt: "2026-12-23T11:00:00Z", DeclassifiedRule: "I2.secret_egress",
+	}
+	other.ApprovalState.PriorApprovals = []facts.Approval{sessionApproval}
+	if out := Evaluate(p, other); out.Decision != "allow" {
+		t.Fatalf("session approval should allow same session: %+v", out)
+	}
+	other.SessionID = "sess_other"
+	if out := Evaluate(p, other); out.Decision != "deny" {
+		t.Fatalf("session approval must not cross sessions: %+v", out)
+	}
+	// Missing subject context can never match a scoped approval.
+	noCtx := base
+	noCtx.CallDigest = ""
+	noCtx.SessionID = ""
+	noCtx.ApprovalState.PriorApprovals = []facts.Approval{callApproval}
+	if out := Evaluate(p, noCtx); out.Decision != "deny" {
+		t.Fatalf("approval matched without call digest: %+v", out)
+	}
+}
+
 func TestIsPrivateHost(t *testing.T) {
 	for _, h := range []string{"127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.0.1", "::1", "fe80::1", "169.254.0.1", "0.0.0.0"} {
 		if !IsPrivateHost(h) {

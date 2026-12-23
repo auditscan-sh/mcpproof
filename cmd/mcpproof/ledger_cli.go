@@ -12,9 +12,12 @@ import (
 
 	"github.com/auditscan-sh/mcpproof/internal/evidence"
 	"github.com/auditscan-sh/mcpproof/internal/ledger"
+	"github.com/auditscan-sh/mcpproof/internal/lockfile"
 	"github.com/auditscan-sh/mcpproof/internal/policy"
+	"github.com/auditscan-sh/mcpproof/internal/recompute"
 	"github.com/auditscan-sh/mcpproof/internal/registry"
 	"github.com/auditscan-sh/mcpproof/internal/replay"
+	"github.com/auditscan-sh/mcpproof/internal/transcript"
 )
 
 func loadLedgerEntries(path string) ([]evidence.DecisionEntry, error) {
@@ -329,6 +332,11 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 	policyPath := ""
 	registryPath := ""
 	publicKeyPath := ""
+	lockPath := "mcp.lock"
+	serverID := ""
+	recomputeFacts := false
+	transcriptStore := ""
+	transcriptKey := ""
 	asJSON := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -382,12 +390,41 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 				return exitUsage
 			}
 			publicKeyPath = v
+		case arg == "--lock" || strings.HasPrefix(arg, "--lock="):
+			v, ok := next("--lock")
+			if !ok {
+				return exitUsage
+			}
+			lockPath = v
+		case arg == "--server" || strings.HasPrefix(arg, "--server="):
+			v, ok := next("--server")
+			if !ok {
+				return exitUsage
+			}
+			serverID = v
+		case arg == "--recompute-facts":
+			recomputeFacts = true
+		case arg == "--transcript-store" || strings.HasPrefix(arg, "--transcript-store="):
+			v, ok := next("--transcript-store")
+			if !ok {
+				return exitUsage
+			}
+			transcriptStore = v
+		case arg == "--transcript-key" || strings.HasPrefix(arg, "--transcript-key="):
+			v, ok := next("--transcript-key")
+			if !ok {
+				return exitUsage
+			}
+			transcriptKey = v
 		default:
 			return usageError(stderr, "replay", fmt.Errorf("unexpected argument %q", arg), writeReplayUsage)
 		}
 	}
 	if strings.TrimSpace(policyPath) == "" {
 		return usageError(stderr, "replay", errors.New("--policy is required"), writeReplayUsage)
+	}
+	if !recomputeFacts && (transcriptStore != "" || transcriptKey != "") {
+		return usageError(stderr, "replay", errors.New("--transcript-store and --transcript-key require --recompute-facts"), writeReplayUsage)
 	}
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "mcpproof: replay: %v\n", err)
@@ -428,6 +465,56 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	var recSummary *recompute.Summary
+	if recomputeFacts {
+		l, lerr := lockfile.Load(lockPath)
+		if lerr != nil {
+			return fail(fmt.Errorf("load lock: %w", lerr))
+		}
+		if lerr := l.VerifyIntegrity(); lerr != nil {
+			return fail(fmt.Errorf("lock integrity: %w", lerr))
+		}
+		srvID := strings.TrimSpace(serverID)
+		ids := l.ServerIDs()
+		if srvID == "" {
+			if len(ids) != 1 {
+				return fail(fmt.Errorf("lock has %d servers; pass --server (available: %s)", len(ids), strings.Join(ids, ", ")))
+			}
+			srvID = ids[0]
+		}
+		if _, ok := l.Servers[srvID]; !ok {
+			return fail(fmt.Errorf("server %q not found in lock", srvID))
+		}
+		storePath := transcriptStore
+		if storePath == "" {
+			storePath = filepath.Join(stateDir, "transcripts.enc")
+		}
+		keyPath := transcriptKey
+		if keyPath == "" {
+			keyPath = filepath.Join(stateDir, transcript.KeyFile)
+		}
+		key, kerr := transcript.LoadKey(keyPath)
+		if kerr != nil {
+			return fail(kerr)
+		}
+		records, rerr := transcript.ReadAll(storePath, key)
+		if rerr != nil {
+			return fail(rerr)
+		}
+		bySeq, rerr := transcript.BySeq(records)
+		if rerr != nil {
+			return fail(rerr)
+		}
+		rs, replayEntries, rerr := recompute.Recompute(recompute.Options{
+			Entries: entries, Policy: pol, Registry: reg, Lock: l, ServerID: srvID,
+			PolicyDigest: policyDigest, RegistryDigest: reg.Digest(), Records: bySeq,
+		})
+		if rerr != nil {
+			return fail(rerr)
+		}
+		recSummary = &rs
+		entries = replayEntries
+	}
 	sum, err := replay.Replay(replay.Options{
 		Entries:        entries,
 		Policy:         pol,
@@ -439,11 +526,24 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	if asJSON {
-		if err := writeJSON(stdout, sum); err != nil {
+		out := struct {
+			replay.Summary
+			Recompute *recompute.Summary `json:"recompute,omitempty"`
+		}{Summary: sum, Recompute: recSummary}
+		if err := writeJSON(stdout, out); err != nil {
 			fmt.Fprintf(stderr, "mcpproof: replay: %v\n", err)
 			return exitFailure
 		}
 	} else {
+		if recSummary != nil {
+			for _, rr := range recSummary.Results {
+				if rr.Status != recompute.StatusMatch {
+					fmt.Fprintf(stdout, "recompute %-8s seq=%d: %s\n", strings.ToUpper(rr.Status), rr.Seq, rr.Error)
+				}
+			}
+			fmt.Fprintf(stdout, "recompute: %d entries, %d matched, %d mismatched, %d missing, %d errors\n",
+				recSummary.Entries, recSummary.Matched, recSummary.Mismatched, recSummary.Missing, recSummary.Errors)
+		}
 		for _, r := range sum.Results {
 			switch r.Status {
 			case replay.StatusMatch:
@@ -457,7 +557,7 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "replay: %d entries, %d matched, %d events, %d mismatched, %d unverifiable\n",
 			sum.Entries, sum.Matched, sum.Events, sum.Mismatched, sum.Unverifiable)
 	}
-	if !sum.OK {
+	if !sum.OK || (recSummary != nil && !recSummary.OK) {
 		return exitFailure
 	}
 	return exitSuccess
@@ -475,6 +575,11 @@ Flags:
   --policy PATH     Policy file (required; must match recorded policy_digest)
   --registry PATH   Registered values file (default: empty registry)
   --public-key PATH Ed25519 public key PEM (default <state-dir>/signing.pub)
+  --recompute-facts Re-extract facts from encrypted raw transcripts before replay
+  --transcript-store PATH  Encrypted transcript store (default <state-dir>/transcripts.enc)
+  --transcript-key PATH    Transcript key file (default <state-dir>/transcript.key)
+  --lock PATH       Lock file used for recompute-facts (default "mcp.lock")
+  --server ID       Server entry in lock used for recompute-facts
   --json            Print one JSON result object
   -h, --help        Show this help
 `)

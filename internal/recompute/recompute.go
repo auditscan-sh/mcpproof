@@ -1,0 +1,231 @@
+// Package recompute re-extracts normalized decision facts from encrypted raw
+// transcripts and compares them with the facts bound to signed receipts before
+// replay evaluates policy.
+package recompute
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/auditscan-sh/mcpproof/internal/evidence"
+	"github.com/auditscan-sh/mcpproof/internal/facts"
+	"github.com/auditscan-sh/mcpproof/internal/gate"
+	"github.com/auditscan-sh/mcpproof/internal/jcs"
+	"github.com/auditscan-sh/mcpproof/internal/lock"
+	"github.com/auditscan-sh/mcpproof/internal/lockfile"
+	"github.com/auditscan-sh/mcpproof/internal/policy"
+	"github.com/auditscan-sh/mcpproof/internal/registry"
+	"github.com/auditscan-sh/mcpproof/internal/transcript"
+	"github.com/auditscan-sh/mcpproof/internal/wire"
+)
+
+const (
+	StatusMatch    = "match"
+	StatusMismatch = "mismatch"
+	StatusMissing  = "missing"
+	StatusError    = "error"
+)
+
+// Options supplies the ledger entries, loaded policy/registry/lock, and
+// decrypted transcript records indexed by receipt sequence.
+type Options struct {
+	Entries        []evidence.DecisionEntry
+	Policy         *policy.Policy
+	Registry       *registry.Registry
+	Lock           *lockfile.Lock
+	ServerID       string
+	PolicyDigest   string
+	RegistryDigest string
+	Records        map[int64]transcript.Record
+}
+
+// EntryResult is the recomputation result for one ledger entry.
+type EntryResult struct {
+	Seq                 int64  `json:"seq"`
+	ReceiptID           string `json:"receipt_id"`
+	Status              string `json:"status"`
+	RecordedEventHash   string `json:"recorded_event_hash,omitempty"`
+	RecomputedEventHash string `json:"recomputed_event_hash,omitempty"`
+	Error               string `json:"error,omitempty"`
+}
+
+// Summary aggregates recomputation results.
+type Summary struct {
+	Entries    int           `json:"entries"`
+	Matched    int           `json:"matched"`
+	Mismatched int           `json:"mismatched"`
+	Missing    int           `json:"missing"`
+	Errors     int           `json:"errors"`
+	OK         bool          `json:"ok"`
+	Results    []EntryResult `json:"results"`
+}
+
+// Recompute rebuilds facts for each ledger entry from its raw transcript frame
+// and ambient record context. It returns a summary plus replay entries where
+// recomputed facts replace recorded facts whenever recomputation succeeded.
+func Recompute(opts Options) (Summary, []evidence.DecisionEntry, error) {
+	if opts.Policy == nil || opts.Registry == nil || opts.Lock == nil {
+		return Summary{}, nil, errors.New("recompute: policy, registry, and lock are required")
+	}
+	serverID := opts.ServerID
+	srv, ok := opts.Lock.Servers[serverID]
+	if !ok {
+		return Summary{}, nil, fmt.Errorf("recompute: server %q not found in lock", serverID)
+	}
+	if srv.Transport != "stdio" {
+		return Summary{}, nil, fmt.Errorf("recompute: server %q transport %q is not supported", serverID, srv.Transport)
+	}
+	lockedSnap, err := srv.Snapshot()
+	if err != nil {
+		return Summary{}, nil, fmt.Errorf("recompute: locked snapshot: %w", err)
+	}
+	lockDigest := ""
+	if opts.Lock.Integrity != nil {
+		lockDigest = opts.Lock.Integrity.Checksum
+	}
+	if lockDigest == "" {
+		lockDigest, err = opts.Lock.ComputeChecksum()
+		if err != nil {
+			return Summary{}, nil, fmt.Errorf("recompute: lock digest: %w", err)
+		}
+	}
+	rawServer, err := json.Marshal(srv)
+	if err != nil {
+		return Summary{}, nil, err
+	}
+	canonServer, err := jcs.CanonicalizeJSON(rawServer)
+	if err != nil {
+		return Summary{}, nil, err
+	}
+	manifestDigest := lock.DigestBytes(canonServer)
+	policyDigest := opts.PolicyDigest
+	if policyDigest == "" {
+		policyDigest, err = opts.Policy.Digest()
+		if err != nil {
+			return Summary{}, nil, fmt.Errorf("recompute: policy digest: %w", err)
+		}
+	}
+	registryDigest := opts.RegistryDigest
+	if registryDigest == "" {
+		registryDigest = opts.Registry.Digest()
+	}
+	if opts.Policy.Secrets.RegistryID != opts.Registry.RegistryID {
+		return Summary{}, nil, errors.New("recompute: policy registry_id does not match registry")
+	}
+
+	replayEntries := make([]evidence.DecisionEntry, len(opts.Entries))
+	copy(replayEntries, opts.Entries)
+	sum := Summary{Entries: len(opts.Entries), Results: make([]EntryResult, 0, len(opts.Entries))}
+	for i, entry := range opts.Entries {
+		r := entry.Receipt
+		res := EntryResult{Seq: r.Seq, ReceiptID: r.ReceiptID}
+		recordedHash, herr := evidence.FactsEventHash(entry.Facts)
+		if herr != nil {
+			res.Status = StatusError
+			res.Error = "recorded facts are not valid JSON: " + herr.Error()
+			sum.Errors++
+			sum.Results = append(sum.Results, res)
+			continue
+		}
+		res.RecordedEventHash = recordedHash
+		rec, found := opts.Records[r.Seq]
+		if !found {
+			res.Status = StatusMissing
+			res.Error = "no transcript record for receipt"
+			sum.Missing++
+			sum.Results = append(sum.Results, res)
+			continue
+		}
+		if rec.ReceiptID != r.ReceiptID || rec.SessionID != r.SessionID || rec.ClockTS != r.Timestamp {
+			res.Status = StatusMismatch
+			res.Error = "transcript record binding does not match receipt (receipt_id/session/clock)"
+			sum.Mismatched++
+			sum.Results = append(sum.Results, res)
+			continue
+		}
+		ctx := gate.ExtractContext{
+			Mode: rec.Mode, Policy: opts.Policy, Registry: opts.Registry, Server: srv,
+			LockedSnapshot: lockedSnap, SessionID: rec.SessionID, Watermark: rec.WatermarkBefore,
+			PriorApprovals: rec.PriorApprovals, ClockTS: rec.ClockTS,
+			PolicyDigest: policyDigest, RegistryDigest: registryDigest,
+			LockDigest: lockDigest, ManifestDigest: manifestDigest,
+		}
+		f, ferr := rebuildFacts(ctx, rec)
+		if ferr != nil {
+			res.Status = StatusError
+			res.Error = ferr.Error()
+			sum.Errors++
+			sum.Results = append(sum.Results, res)
+			continue
+		}
+		rawFacts, merr := json.Marshal(f)
+		if merr != nil {
+			res.Status = StatusError
+			res.Error = merr.Error()
+			sum.Errors++
+			sum.Results = append(sum.Results, res)
+			continue
+		}
+		recomputedHash, eerr := evidence.FactsEventHash(rawFacts)
+		if eerr != nil {
+			res.Status = StatusError
+			res.Error = eerr.Error()
+			sum.Errors++
+			sum.Results = append(sum.Results, res)
+			continue
+		}
+		res.RecomputedEventHash = recomputedHash
+		replayEntries[i].Facts = rawFacts
+		if recomputedHash != recordedHash {
+			res.Status = StatusMismatch
+			res.Error = "recomputed facts do not match recorded facts"
+			sum.Mismatched++
+			sum.Results = append(sum.Results, res)
+			continue
+		}
+		res.Status = StatusMatch
+		sum.Matched++
+		sum.Results = append(sum.Results, res)
+	}
+	sum.OK = sum.Mismatched == 0 && sum.Missing == 0 && sum.Errors == 0
+	return sum, replayEntries, nil
+}
+
+func rebuildFacts(ctx gate.ExtractContext, rec transcript.Record) (facts.Facts, error) {
+	msg, err := wire.Parse(rec.Frame)
+	if err != nil {
+		return facts.Facts{}, fmt.Errorf("parse transcript frame: %w", err)
+	}
+	if msg == nil {
+		return facts.Facts{}, errors.New("transcript frame parsed to an empty message")
+	}
+	switch rec.Direction {
+	case "client":
+		if rec.Operation != "tools/call" || !msg.IsRequest() || msg.Method != "tools/call" {
+			return facts.Facts{}, errors.New("client transcript record is not a tools/call request")
+		}
+		plan, err := gate.ExtractToolCall(ctx, msg)
+		if err != nil {
+			return facts.Facts{}, err
+		}
+		if !plan.OK {
+			return facts.Facts{}, errors.New("tools/call request did not yield facts")
+		}
+		return facts.Facts(plan.Facts), nil
+	case "server":
+		if !msg.IsResponse() {
+			return facts.Facts{}, errors.New("server transcript record is not a response")
+		}
+		f, ok, err := gate.BuildDenyEvent(ctx, rec.Operation, rec.Frame)
+		if err != nil {
+			return facts.Facts{}, err
+		}
+		if !ok {
+			return facts.Facts{}, errors.New("server response did not yield a decision event")
+		}
+		return facts.Facts(f), nil
+	default:
+		return facts.Facts{}, fmt.Errorf("unsupported transcript direction %q", rec.Direction)
+	}
+}

@@ -1,0 +1,521 @@
+// Package httpwrap proxies MCP Streamable HTTP (JSON and SSE responses)
+// through the same policy gate used for stdio. Each client JSON-RPC message
+// is passed through Gate.HandleClient before forwarding; each server JSON-RPC
+// message (JSON response or SSE event data) is passed through Gate.HandleServer
+// before it reaches the client.
+package httpwrap
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/auditscan-sh/mcpproof/internal/gate"
+	"github.com/auditscan-sh/mcpproof/internal/wire"
+)
+
+// Config assembles an HTTP proxy server.
+type Config struct {
+	Gate             *gate.Gate
+	Upstream         *url.URL
+	ListenAddr       string
+	MaxMessageBytes  int
+	Logger           io.Writer
+	Client           *http.Client
+	AllowNonLoopback bool
+}
+
+// Server is an HTTP handler and listener that wraps one upstream MCP endpoint.
+type Server struct {
+	gate       *gate.Gate
+	upstream   *url.URL
+	listenAddr string
+	maxBytes   int
+	logger     io.Writer
+	client     *http.Client
+
+	mu   sync.Mutex
+	addr string
+}
+
+var hopHeaders = map[string]bool{
+	"Connection":          true,
+	"Keep-Alive":          true,
+	"Proxy-Authenticate":  true,
+	"Proxy-Authorization": true,
+	"Te":                  true,
+	"Trailer":             true,
+	"Transfer-Encoding":   true,
+	"Upgrade":             true,
+	"Content-Length":      true,
+	"Accept-Encoding":     true,
+}
+
+// New validates config and builds a Server without binding a socket.
+func New(cfg Config) (*Server, error) {
+	if cfg.Gate == nil {
+		return nil, errors.New("httpwrap: gate is required")
+	}
+	if cfg.Upstream == nil || cfg.Upstream.Host == "" || (cfg.Upstream.Scheme != "http" && cfg.Upstream.Scheme != "https") {
+		return nil, errors.New("httpwrap: upstream must be an http:// or https:// URL")
+	}
+	addr := strings.TrimSpace(cfg.ListenAddr)
+	if addr == "" {
+		addr = "127.0.0.1:0"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("httpwrap: invalid listen address %q: %w", addr, err)
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	if !cfg.AllowNonLoopback && !isLoopbackHost(host) {
+		return nil, fmt.Errorf("httpwrap: listen host %q is not loopback; pass --http-allow-remote to bind a non-loopback address", host)
+	}
+	if port == "" {
+		port = "0"
+	}
+	maxBytes := cfg.MaxMessageBytes
+	if maxBytes <= 0 {
+		maxBytes = wire.DefaultMaxMessageBytes
+	}
+	client := cfg.Client
+	if client == nil {
+		client = &http.Client{
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+				TLSHandshakeTimeout:   10 * time.Second,
+				ResponseHeaderTimeout: 60 * time.Second,
+				IdleConnTimeout:       90 * time.Second,
+				MaxIdleConns:          16,
+			},
+		}
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = io.Discard
+	}
+	return &Server{
+		gate:       cfg.Gate,
+		upstream:   cfg.Upstream,
+		listenAddr: net.JoinHostPort(host, port),
+		maxBytes:   maxBytes,
+		logger:     logger,
+		client:     client,
+	}, nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+// Listen binds the configured local address.
+func (s *Server) Listen() (net.Listener, error) {
+	ln, err := net.Listen("tcp", s.listenAddr)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.addr = ln.Addr().String()
+	s.mu.Unlock()
+	return ln, nil
+}
+
+// Addr returns the bound address once Listen has succeeded.
+func (s *Server) Addr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.addr != "" {
+		return s.addr
+	}
+	return s.listenAddr
+}
+
+// Serve runs the HTTP server on ln until ctx is canceled.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	srv := &http.Server{
+		Handler:           s,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(shutdownCtx)
+		case <-done:
+		}
+	}()
+	err := srv.Serve(ln)
+	close(done)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+// ServeHTTP handles the local Streamable HTTP endpoint at /mcp.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/mcp" {
+		http.NotFound(w, r)
+		return
+	}
+	switch r.Method {
+	case http.MethodPost:
+		s.handlePost(w, r)
+	case http.MethodGet:
+		s.handleGet(w, r)
+	case http.MethodDelete:
+		s.handleDelete(w, r)
+	default:
+		w.Header().Set("Allow", "GET, POST, DELETE")
+		writeRPCError(w, http.StatusMethodNotAllowed, -32600, "method not allowed; use GET, POST, or DELETE on /mcp")
+	}
+}
+
+func writeRPCError(w http.ResponseWriter, status, code int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      nil,
+		"error":   map[string]any{"code": code, "message": message},
+	})
+}
+
+func writeJSONRPCReply(w http.ResponseWriter, replies [][]byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if len(replies) == 0 {
+		return
+	}
+	body := bytes.TrimSpace(replies[0])
+	_, _ = w.Write(append(body, '\n'))
+}
+
+func copyHeaders(dst, src http.Header) {
+	for k, vv := range src {
+		ck := http.CanonicalHeaderKey(k)
+		if hopHeaders[ck] {
+			continue
+		}
+		for _, v := range vv {
+			dst.Add(k, v)
+		}
+	}
+}
+
+func (s *Server) upstreamRequest(ctx context.Context, method string, body []byte, src http.Header) (*http.Request, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, s.upstream.String(), reader)
+	if err != nil {
+		return nil, err
+	}
+	copyHeaders(req.Header, src)
+	if method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/json")
+		if req.Header.Get("Accept") == "" {
+			req.Header.Set("Accept", "application/json, text/event-stream")
+		}
+	}
+	return req, nil
+}
+
+func firstReplyOrNil(act gate.Action) [][]byte {
+	if len(act.ClientReplies) > 0 {
+		return act.ClientReplies
+	}
+	return nil
+}
+
+func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
+	limit := int64(s.maxBytes)
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		writeRPCError(w, http.StatusBadRequest, -32700, "cannot read request body")
+		return
+	}
+	if int64(len(body)) > limit {
+		writeRPCError(w, http.StatusRequestEntityTooLarge, -32600, fmt.Sprintf("message exceeds %d bytes", s.maxBytes))
+		return
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		writeRPCError(w, http.StatusBadRequest, -32700, "empty request body")
+		return
+	}
+	if trimmed[0] == '[' {
+		writeRPCError(w, http.StatusBadRequest, -32600, "JSON-RPC batch requests are not supported by the HTTP proxy")
+		return
+	}
+	msg, perr := wire.Parse(trimmed)
+	if perr != nil || msg == nil || msg.JSONRPC != "2.0" || (msg.Method == "" && len(msg.Result) == 0 && len(msg.Error) == 0) {
+		writeRPCError(w, http.StatusBadRequest, -32600, "body is not a single JSON-RPC 2.0 message")
+		return
+	}
+	frame := append(append([]byte(nil), trimmed...), '\n')
+	act, gerr := s.gate.HandleClient(frame)
+	if replies := firstReplyOrNil(act); len(replies) > 0 {
+		writeJSONRPCReply(w, replies)
+		return
+	}
+	if gerr != nil {
+		fmt.Fprintf(s.logger, "mcpproof: http gate error: %v\n", gerr)
+		writeRPCError(w, http.StatusBadGateway, -32603, "gate error")
+		return
+	}
+	if act.Forward == nil {
+		writeRPCError(w, http.StatusBadGateway, -32603, "gate produced no action")
+		return
+	}
+	upReq, err := s.upstreamRequest(r.Context(), http.MethodPost, act.Forward, r.Header)
+	if err != nil {
+		writeRPCError(w, http.StatusBadGateway, -32603, "cannot build upstream request")
+		return
+	}
+	resp, err := s.client.Do(upReq)
+	if err != nil {
+		writeRPCError(w, http.StatusBadGateway, -32603, "upstream request failed")
+		return
+	}
+	defer resp.Body.Close()
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if resp.StatusCode == http.StatusOK && strings.Contains(ct, "text/event-stream") {
+		copyHeaders(w.Header(), resp.Header)
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		if err := s.relaySSE(w, resp.Body); err != nil {
+			fmt.Fprintf(s.logger, "mcpproof: http SSE relay error: %v\n", err)
+		}
+		return
+	}
+	if resp.StatusCode == http.StatusOK && strings.Contains(ct, "application/json") {
+		s.relayJSONResponse(w, resp)
+		return
+	}
+	s.relayRawResponse(w, resp)
+}
+
+func (s *Server) relayJSONResponse(w http.ResponseWriter, resp *http.Response) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(s.maxBytes)+1))
+	if err != nil {
+		writeRPCError(w, http.StatusBadGateway, -32603, "cannot read upstream response")
+		return
+	}
+	if len(body) > s.maxBytes {
+		writeRPCError(w, http.StatusBadGateway, -32603, fmt.Sprintf("upstream message exceeds %d bytes", s.maxBytes))
+		return
+	}
+	trimmed := bytes.TrimSpace(body)
+	// Always preserve upstream headers (including Mcp-Session-Id) first.
+	copyHeaders(w.Header(), resp.Header)
+	if len(trimmed) == 0 {
+		w.WriteHeader(resp.StatusCode)
+		return
+	}
+	msg, perr := wire.Parse(trimmed)
+	if perr != nil || msg == nil {
+		// Non-JSON-RPC body from upstream: relay unchanged.
+		w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(append(trimmed, '\n'))
+		return
+	}
+	act, gerr := s.gate.HandleServer(append(append([]byte(nil), trimmed...), '\n'))
+	if gerr != nil && len(act.ClientReplies) == 0 {
+		fmt.Fprintf(s.logger, "mcpproof: http server gate error: %v\n", gerr)
+		writeRPCError(w, http.StatusBadGateway, -32603, "gate error")
+		return
+	}
+	if len(act.ClientReplies) > 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(append(bytes.TrimSpace(act.ClientReplies[0]), '\n'))
+		return
+	}
+	if act.Forward == nil {
+		writeRPCError(w, http.StatusBadGateway, -32603, "gate produced no action")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(bytes.TrimRight(act.Forward, "\r\n"))
+}
+
+func (s *Server) relayRawResponse(w http.ResponseWriter, resp *http.Response) {
+	copyHeaders(w.Header(), resp.Header)
+	w.WriteHeader(resp.StatusCode)
+	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified {
+		return
+	}
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, 4<<20))
+}
+
+func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
+	upReq, err := s.upstreamRequest(r.Context(), http.MethodGet, nil, r.Header)
+	if err != nil {
+		writeRPCError(w, http.StatusBadGateway, -32603, "cannot build upstream request")
+		return
+	}
+	resp, err := s.client.Do(upReq)
+	if err != nil {
+		writeRPCError(w, http.StatusBadGateway, -32603, "upstream request failed")
+		return
+	}
+	defer resp.Body.Close()
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if resp.StatusCode == http.StatusOK && strings.Contains(ct, "text/event-stream") {
+		copyHeaders(w.Header(), resp.Header)
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		if err := s.relaySSE(w, resp.Body); err != nil {
+			fmt.Fprintf(s.logger, "mcpproof: http GET SSE relay error: %v\n", err)
+		}
+		return
+	}
+	s.relayRawResponse(w, resp)
+}
+
+func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
+	upReq, err := s.upstreamRequest(r.Context(), http.MethodDelete, nil, r.Header)
+	if err != nil {
+		writeRPCError(w, http.StatusBadGateway, -32603, "cannot build upstream request")
+		return
+	}
+	resp, err := s.client.Do(upReq)
+	if err != nil {
+		writeRPCError(w, http.StatusBadGateway, -32603, "upstream request failed")
+		return
+	}
+	defer resp.Body.Close()
+	s.relayRawResponse(w, resp)
+}
+
+// relaySSE forwards Server-Sent Events one event at a time, passing each
+// JSON-RPC event data payload through Gate.HandleServer. Gate error replies
+// replace the upstream event; non-JSON or comment-only events are relayed
+// unchanged.
+func (s *Server) relaySSE(w http.ResponseWriter, body io.Reader) error {
+	flusher, _ := w.(http.Flusher)
+	reader := bufio.NewReaderSize(body, 64<<10)
+	var eventLines []string
+	var dataLines []string
+	eventBytes := 0
+	maxEventBytes := s.maxBytes + (64 << 10)
+
+	writeOriginal := func() error {
+		if len(eventLines) == 0 {
+			return nil
+		}
+		var b strings.Builder
+		for _, line := range eventLines {
+			b.WriteString(line)
+			if !strings.HasSuffix(line, "\n") {
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteByte('\n')
+		_, err := io.WriteString(w, b.String())
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return err
+	}
+
+	flushEvent := func() error {
+		if len(eventLines) == 0 {
+			return nil
+		}
+		payload := strings.TrimSpace(strings.Join(dataLines, "\n"))
+		if payload == "" {
+			if err := writeOriginal(); err != nil {
+				return err
+			}
+		} else if msg, perr := wire.Parse([]byte(payload)); perr != nil || msg == nil {
+			if err := writeOriginal(); err != nil {
+				return err
+			}
+		} else {
+			frame := append([]byte(payload), '\n')
+			act, gerr := s.gate.HandleServer(frame)
+			if gerr != nil && len(act.ClientReplies) == 0 {
+				return gerr
+			}
+			if len(act.ClientReplies) > 0 {
+				for _, reply := range act.ClientReplies {
+					if _, err := io.WriteString(w, "event: message\ndata: "+string(bytes.TrimSpace(reply))+"\n\n"); err != nil {
+						return err
+					}
+				}
+				if flusher != nil {
+					flusher.Flush()
+				}
+			} else if act.Forward != nil {
+				if err := writeOriginal(); err != nil {
+					return err
+				}
+			} else if err := writeOriginal(); err != nil {
+				return err
+			}
+		}
+		eventLines = eventLines[:0]
+		dataLines = dataLines[:0]
+		eventBytes = 0
+		return nil
+	}
+
+	for {
+		line, err := reader.ReadString('\n')
+		if len(line) > 0 {
+			eventBytes += len(line)
+			if eventBytes > maxEventBytes {
+				return errors.New("upstream SSE event exceeds maximum message size")
+			}
+			if line == "\n" || line == "\r\n" || line == "\r" {
+				if ferr := flushEvent(); ferr != nil {
+					return ferr
+				}
+			} else {
+				eventLines = append(eventLines, line)
+				if strings.HasPrefix(line, "data:") {
+					d := strings.TrimPrefix(line, "data:")
+					d = strings.TrimPrefix(d, " ")
+					d = strings.TrimRight(d, "\r\n")
+					dataLines = append(dataLines, d)
+				}
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return flushEvent()
+			}
+			return err
+		}
+	}
+}
