@@ -103,7 +103,15 @@
           "minLength": 1
         },
         "registry_digest": {
-          "$ref": "#/$defs/sha256Digest"
+          "description": "Digest of the loaded registry. The literal \"auto\" asks the proxy to fill this field from the registry before pinning policy_digest into decisions.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha256Digest"
+            },
+            {
+              "const": "auto"
+            }
+          ]
         },
         "value_ref_mode": {
           "description": "How registered secret values are represented in projections and receipts.",

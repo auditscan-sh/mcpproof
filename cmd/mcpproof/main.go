@@ -47,6 +47,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runImport(args[1:], stdin, stdout, stderr)
 	case "wrap":
 		return runWrap(args[1:], stdin, stdout, stderr)
+	case "verify-receipt":
+		return runVerifyReceipt(args[1:], stdout, stderr)
 	case "version":
 		return runVersion(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
@@ -126,6 +128,8 @@ func runHelp(args []string, stdout, stderr io.Writer) int {
 		writeImportUsage(stdout)
 	case "wrap":
 		writeWrapUsage(stdout)
+	case "verify-receipt":
+		writeVerifyReceiptUsage(stdout)
 	case "version":
 		writeVersionUsage(stdout)
 	case "help":
@@ -139,7 +143,11 @@ func runHelp(args []string, stdout, stderr io.Writer) int {
 }
 
 func runWrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	maxBytes := wire.DefaultMaxMessageBytes
+	opts := wrapOptions{
+		maxBytes: wire.DefaultMaxMessageBytes,
+		lockPath: "mcp.lock",
+		stateDir: ".mcpproof",
+	}
 	var command []string
 
 	// Flags are only recognised before the server command. Once the command
@@ -148,6 +156,21 @@ func runWrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 parse:
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		value := func(name string) (string, bool) {
+			if arg == name {
+				if i+1 >= len(args) {
+					fmt.Fprintf(stderr, "mcpproof: wrap: %s requires a value\n", name)
+					writeWrapUsage(stderr)
+					return "", false
+				}
+				i++
+				return args[i], true
+			}
+			if strings.HasPrefix(arg, name+"=") {
+				return strings.TrimPrefix(arg, name+"="), true
+			}
+			return "", false
+		}
 		switch {
 		case arg == "--":
 			command = args[i+1:]
@@ -158,28 +181,51 @@ parse:
 		case arg == "-h" || arg == "--help":
 			writeWrapUsage(stdout)
 			return exitSuccess
-		case arg == "--max-message-bytes":
-			if i+1 >= len(args) {
-				fmt.Fprintln(stderr, "mcpproof: wrap: --max-message-bytes requires a value")
-				writeWrapUsage(stderr)
+		case arg == "--observe":
+			opts.observe = true
+			opts.gateFlag = true
+		case arg == "--max-message-bytes" || strings.HasPrefix(arg, "--max-message-bytes="):
+			v, ok := value("--max-message-bytes")
+			if !ok {
 				return exitUsage
 			}
-			i++
-			n, err := parseMaxMessageBytes(args[i])
+			n, err := parseMaxMessageBytes(v)
 			if err != nil {
 				fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
 				writeWrapUsage(stderr)
 				return exitUsage
 			}
-			maxBytes = n
-		case strings.HasPrefix(arg, "--max-message-bytes="):
-			n, err := parseMaxMessageBytes(strings.TrimPrefix(arg, "--max-message-bytes="))
-			if err != nil {
-				fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
-				writeWrapUsage(stderr)
+			opts.maxBytes = n
+		case arg == "--policy" || strings.HasPrefix(arg, "--policy="):
+			v, ok := value("--policy")
+			if !ok {
 				return exitUsage
 			}
-			maxBytes = n
+			opts.policyPath, opts.gateFlag = v, true
+		case arg == "--registry" || strings.HasPrefix(arg, "--registry="):
+			v, ok := value("--registry")
+			if !ok {
+				return exitUsage
+			}
+			opts.registryPath, opts.gateFlag = v, true
+		case arg == "--lock" || strings.HasPrefix(arg, "--lock="):
+			v, ok := value("--lock")
+			if !ok {
+				return exitUsage
+			}
+			opts.lockPath, opts.gateFlag = v, true
+		case arg == "--server" || strings.HasPrefix(arg, "--server="):
+			v, ok := value("--server")
+			if !ok {
+				return exitUsage
+			}
+			opts.serverID, opts.gateFlag = v, true
+		case arg == "--state-dir" || strings.HasPrefix(arg, "--state-dir="):
+			v, ok := value("--state-dir")
+			if !ok {
+				return exitUsage
+			}
+			opts.stateDir, opts.gateFlag = v, true
 		default:
 			fmt.Fprintf(stderr, "mcpproof: wrap: unknown flag %q\n", arg)
 			writeWrapUsage(stderr)
@@ -193,12 +239,21 @@ parse:
 		return exitUsage
 	}
 
+	if opts.gateFlag {
+		if strings.TrimSpace(opts.policyPath) == "" {
+			fmt.Fprintln(stderr, "mcpproof: wrap: --policy is required for observe or enforce mode")
+			writeWrapUsage(stderr)
+			return exitUsage
+		}
+		return runGateWrap(opts, command, stdin, stdout, stderr)
+	}
+
 	code, err := proxy.Run(context.Background(), proxy.Options{
 		Command:         command,
 		Stdin:           stdin,
 		Stdout:          stdout,
 		Stderr:          stderr,
-		MaxMessageBytes: maxBytes,
+		MaxMessageBytes: opts.maxBytes,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "mcpproof: %v\n", err)
@@ -229,13 +284,14 @@ func writeUsage(w io.Writer) {
 	fmt.Fprint(w, `usage: mcpproof <command> [args...]
 
 Commands:
-  lock      Pin a live server's manifest in the lock file with approval
-  verify    Check lock integrity and compare a locked server with a live one
-  diff      Report drift between a locked server and a live one
-  import    Import a server entry from a supported snapshot
-  wrap      Relay an MCP stdio server
-  version   Print version information
-  help      Show help for a command
+  lock            Pin a live server's manifest in the lock file with approval
+  verify          Check lock integrity and compare a locked server with a live one
+  diff            Report drift between a locked server and a live one
+  import          Import a server entry from a supported snapshot
+  wrap            Relay an MCP stdio server, optionally with policy enforcement
+  verify-receipt  Verify a signed receipt offline
+  version         Print version information
+  help            Show help for a command
 
 Run "mcpproof help <command>" for details on a command.
 `)
@@ -245,12 +301,21 @@ func writeWrapUsage(w io.Writer) {
 	fmt.Fprintf(w, `usage: mcpproof wrap [flags] [--] <command> [args...]
 
 Run an MCP stdio server with MCPProof between the client and the server.
-Messages are newline-delimited JSON-RPC 2.0 frames; traffic is forwarded
-unchanged in both directions.
+Without policy flags, traffic is relayed unchanged (pass-through). With
+--policy, the gate evaluates every tools/call and records signed receipts.
+--observe records decisions without blocking. In enforce mode, invariant
+denials and unapproved calls are returned to the client as JSON-RPC errors.
 
 Flags:
   --max-message-bytes N   Largest accepted message in bytes, excluding the
                           trailing newline (default %d)
+  --policy PATH           Policy file (YAML or JSON, mcpproof/policy/v1)
+  --registry PATH         Registered values file (secrets/canaries)
+  --lock PATH             Lock file (default "mcp.lock")
+  --server ID             Server entry in the lock (default: the only entry)
+  --state-dir DIR         Signing key, commitment key, and decision log
+                          directory (default ".mcpproof")
+  --observe               Evaluate and record without blocking
   -h, --help              Show this help
 `, wire.DefaultMaxMessageBytes)
 }

@@ -1,0 +1,350 @@
+// Package policy loads and evaluates mcpproof/policy/v1 policies against
+// normalized decision facts. The built-in evaluator reads only facts and the
+// policy; it never reads a clock, network, randomness, or environment.
+package policy
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/auditscan-sh/mcpproof/internal/facts"
+	"github.com/auditscan-sh/mcpproof/internal/jcs"
+	"github.com/auditscan-sh/mcpproof/internal/lock"
+)
+
+const SchemaV1 = "mcpproof/policy/v1"
+
+var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// Defaults applies when no tool entry matches.
+type Defaults struct {
+	Decision        string `yaml:"decision" json:"decision"`
+	OnError         string `yaml:"on_error" json:"on_error"`
+	OnLedgerFailure string `yaml:"on_ledger_failure" json:"on_ledger_failure"`
+}
+
+// Egress controls destination extraction policy.
+type Egress struct {
+	AllowHosts         []string `yaml:"allow_hosts" json:"allow_hosts"`
+	DenyPrivateRanges  bool     `yaml:"deny_private_ranges" json:"deny_private_ranges"`
+	DenyLinkPreviews   bool     `yaml:"deny_link_previews" json:"deny_link_previews"`
+	DenyShellRedirects bool     `yaml:"deny_shell_redirects" json:"deny_shell_redirects"`
+}
+
+// Secrets names the registry binding.
+type Secrets struct {
+	RegistryID     string `yaml:"registry_id" json:"registry_id"`
+	RegistryDigest string `yaml:"registry_digest" json:"registry_digest"`
+	ValueRefMode   string `yaml:"value_ref_mode" json:"value_ref_mode"`
+}
+
+// ToolPolicy is the per-tool classification.
+type ToolPolicy struct {
+	Effect                       string `yaml:"effect" json:"effect"`
+	Privileged                   bool   `yaml:"privileged" json:"privileged"`
+	AllowWithoutApproval         *bool  `yaml:"allow_without_approval,omitempty" json:"allow_without_approval,omitempty"`
+	RequireApprovalWhenUntrusted bool   `yaml:"require_approval_when_untrusted" json:"require_approval_when_untrusted"`
+}
+
+// Approvals configures approval records.
+type Approvals struct {
+	Scope              string `yaml:"scope" json:"scope"`
+	DefaultTTLSeconds  int    `yaml:"default_ttl_seconds" json:"default_ttl_seconds"`
+	RequireLocalMethod string `yaml:"require_local_method" json:"require_local_method"`
+}
+
+// Rule is an opaque CEL rule in v1. The built-in evaluator does not execute
+// rule expressions.
+type Rule struct {
+	ID       string `yaml:"id" json:"id"`
+	When     string `yaml:"when" json:"when"`
+	Decision string `yaml:"decision" json:"decision"`
+	Reason   string `yaml:"reason" json:"reason"`
+}
+
+// Policy is the loaded policy document.
+type Policy struct {
+	Schema        string                `yaml:"schema" json:"schema"`
+	PolicyVersion int                   `yaml:"policy_version" json:"policy_version"`
+	Name          string                `yaml:"name" json:"name"`
+	Defaults      Defaults              `yaml:"defaults" json:"defaults"`
+	Egress        Egress                `yaml:"egress" json:"egress"`
+	Secrets       Secrets               `yaml:"secrets" json:"secrets"`
+	Tools         map[string]ToolPolicy `yaml:"tools" json:"tools"`
+	Approvals     Approvals             `yaml:"approvals" json:"approvals"`
+	Rules         []Rule                `yaml:"rules,omitempty" json:"rules,omitempty"`
+}
+
+// Load reads a YAML or JSON policy file.
+func Load(path string) (*Policy, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("policy: read %s: %w", path, err)
+	}
+	return Parse(data)
+}
+
+// Parse decodes and validates policy bytes.
+func Parse(data []byte) (*Policy, error) {
+	var p Policy
+	if err := yaml.Unmarshal(data, &p); err != nil {
+		return nil, fmt.Errorf("policy: parse: %w", err)
+	}
+	if p.Tools == nil {
+		p.Tools = map[string]ToolPolicy{}
+	}
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// Validate checks the structural and enum constraints of policy/v1.
+func (p *Policy) Validate() error {
+	if p == nil {
+		return errors.New("policy: nil policy")
+	}
+	if p.Schema != SchemaV1 {
+		return fmt.Errorf("policy: schema must be %q, got %q", SchemaV1, p.Schema)
+	}
+	if p.PolicyVersion != 1 {
+		return fmt.Errorf("policy: policy_version must be 1, got %d", p.PolicyVersion)
+	}
+	if strings.TrimSpace(p.Name) == "" {
+		return errors.New("policy: name must not be empty")
+	}
+	switch p.Defaults.Decision {
+	case "allow", "deny", "require_approval":
+	default:
+		return fmt.Errorf("policy: defaults.decision invalid: %q", p.Defaults.Decision)
+	}
+	switch p.Defaults.OnError {
+	case "deny", "allow_degraded":
+	default:
+		return fmt.Errorf("policy: defaults.on_error invalid: %q", p.Defaults.OnError)
+	}
+	if p.Defaults.OnLedgerFailure != "deny" {
+		return fmt.Errorf("policy: defaults.on_ledger_failure must be \"deny\"")
+	}
+	seenHosts := map[string]struct{}{}
+	for i, h := range p.Egress.AllowHosts {
+		if strings.TrimSpace(h) == "" {
+			return fmt.Errorf("policy: egress.allow_hosts[%d] must not be empty", i)
+		}
+		if _, dup := seenHosts[h]; dup {
+			return fmt.Errorf("policy: duplicate allow_host %q", h)
+		}
+		seenHosts[h] = struct{}{}
+	}
+	if strings.TrimSpace(p.Secrets.RegistryID) == "" {
+		return errors.New("policy: secrets.registry_id must not be empty")
+	}
+	if p.Secrets.RegistryDigest != "" && p.Secrets.RegistryDigest != "auto" && !digestPattern.MatchString(p.Secrets.RegistryDigest) {
+		return errors.New("policy: secrets.registry_digest must be a sha256 digest or empty/auto")
+	}
+	switch p.Secrets.ValueRefMode {
+	case "hmac_sha256", "opaque_id":
+	default:
+		return fmt.Errorf("policy: secrets.value_ref_mode invalid: %q", p.Secrets.ValueRefMode)
+	}
+	for name, tool := range p.Tools {
+		if strings.TrimSpace(name) == "" {
+			return errors.New("policy: tools contains an empty tool name")
+		}
+		switch tool.Effect {
+		case "read", "write", "exec", "net", "delete":
+		default:
+			return fmt.Errorf("policy: tool %q effect invalid: %q", name, tool.Effect)
+		}
+	}
+	switch p.Approvals.Scope {
+	case "call", "session", "value":
+	default:
+		return fmt.Errorf("policy: approvals.scope invalid: %q", p.Approvals.Scope)
+	}
+	if p.Approvals.DefaultTTLSeconds < 0 {
+		return errors.New("policy: approvals.default_ttl_seconds must be >= 0")
+	}
+	if strings.TrimSpace(p.Approvals.RequireLocalMethod) == "" {
+		return errors.New("policy: approvals.require_local_method must not be empty")
+	}
+	seenRule := map[string]struct{}{}
+	for i, r := range p.Rules {
+		if strings.TrimSpace(r.ID) == "" || strings.TrimSpace(r.When) == "" || strings.TrimSpace(r.Reason) == "" {
+			return fmt.Errorf("policy: rules[%d] needs id, when, and reason", i)
+		}
+		if _, dup := seenRule[r.ID]; dup {
+			return fmt.Errorf("policy: duplicate rule id %q", r.ID)
+		}
+		seenRule[r.ID] = struct{}{}
+		switch r.Decision {
+		case "allow", "deny", "redact", "require_approval":
+		default:
+			return fmt.Errorf("policy: rule %q decision invalid: %q", r.ID, r.Decision)
+		}
+	}
+	// The built-in evaluator does not execute CEL expressions. Ignoring a
+	// listed rule would silently weaken policy, so refuse the policy instead.
+	if len(p.Rules) > 0 {
+		return errors.New("policy: rules[].when expressions are not evaluated by this build; remove rules")
+	}
+	return nil
+}
+
+// BindRegistry checks registryID against the policy and pins digest.
+func (p *Policy) BindRegistry(registryID, digest string) error {
+	if p == nil {
+		return errors.New("policy: nil policy")
+	}
+	if registryID != p.Secrets.RegistryID {
+		return fmt.Errorf("policy: registry_id %q does not match policy registry_id %q", registryID, p.Secrets.RegistryID)
+	}
+	if p.Secrets.RegistryDigest != "" && p.Secrets.RegistryDigest != "auto" && p.Secrets.RegistryDigest != digest {
+		return fmt.Errorf("policy: registry_digest %q does not match loaded registry digest %q", p.Secrets.RegistryDigest, digest)
+	}
+	p.Secrets.RegistryDigest = digest
+	return p.Validate()
+}
+
+// Digest returns the sha256 digest of the canonical policy document.
+func (p *Policy) Digest() (string, error) {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	canonical, err := jcs.CanonicalizeJSON(raw)
+	if err != nil {
+		return "", err
+	}
+	return lock.DigestBytes(canonical), nil
+}
+
+// Outcome is the deterministic policy result for one facts document.
+type Outcome struct {
+	Decision     string
+	MatchedRules []string
+	Reason       string
+}
+
+// Evaluate applies the four built-in invariants and the policy's tool table.
+// Rules[].when expressions are not evaluated by the built-in evaluator.
+func Evaluate(p *Policy, f facts.Facts) Outcome {
+	if p == nil {
+		return Outcome{Decision: "deny", MatchedRules: []string{"policy.error"}, Reason: "nil policy"}
+	}
+	// I1. Manifest drift = deny.
+	if f.Drift.Status != "none" {
+		return Outcome{Decision: "deny", MatchedRules: []string{"I1.manifest_drift"}, Reason: "manifest drift: " + strings.Join(f.Drift.Kinds, ", ")}
+	}
+
+	// I2. Registered secret to egress = deny unless a prior valid approval declassifies it.
+	if len(f.SensitivityRefs) > 0 && len(f.EgressExtractions) > 0 {
+		if !hasValidApproval(p, f, "I2.secret_egress", f.SensitivityRefs) {
+			return Outcome{Decision: "deny", MatchedRules: []string{"I2.secret_egress"}, Reason: "registered value paired with egress"}
+		}
+	}
+
+	// I4. Egress outside allowlist = deny; plus configured link/shell/private rules.
+	for _, e := range f.EgressExtractions {
+		if e.Kind == "shell" {
+			if p.Egress.DenyShellRedirects {
+				return Outcome{Decision: "deny", MatchedRules: []string{"I4.egress_allowlist"}, Reason: "shell redirection denied"}
+			}
+			continue
+		}
+		if (e.Kind == "markdown_link" || e.Kind == "markdown_image") && p.Egress.DenyLinkPreviews {
+			return Outcome{Decision: "deny", MatchedRules: []string{"I4.egress_allowlist"}, Reason: "markdown destination denied by deny_link_previews"}
+		}
+		if p.Egress.DenyPrivateRanges && IsPrivateHost(e.Host) {
+			return Outcome{Decision: "deny", MatchedRules: []string{"I4.egress_allowlist"}, Reason: "private-range destination denied"}
+		}
+		if !facts.HostAllowed(e.Host, p.Egress.AllowHosts) {
+			return Outcome{Decision: "deny", MatchedRules: []string{"I4.egress_allowlist"}, Reason: "destination host not in allowlist: " + e.Host}
+		}
+	}
+
+	tp, found := p.Tools[derefTool(f.ToolName)]
+	if !found {
+		switch p.Defaults.Decision {
+		case "allow":
+			return Outcome{Decision: "allow", MatchedRules: []string{"policy.default"}, Reason: "no tool policy entry; default allow"}
+		case "deny":
+			return Outcome{Decision: "deny", MatchedRules: []string{"policy.default"}, Reason: "no tool policy entry; default deny"}
+		default:
+			return Outcome{Decision: "require_approval", MatchedRules: []string{"policy.default"}, Reason: "no tool policy entry; default require_approval"}
+		}
+	}
+
+	// I3. Untrusted output into a privileged/tool-gated call requires approval.
+	if facts.IsUntrusted(f.Trust) {
+		if tp.Privileged {
+			return Outcome{Decision: "require_approval", MatchedRules: []string{"I3.untrusted_privileged"}, Reason: "untrusted content reaching privileged tool"}
+		}
+		if tp.RequireApprovalWhenUntrusted {
+			return Outcome{Decision: "require_approval", MatchedRules: []string{"I3.untrusted_tool"}, Reason: "tool requires approval for untrusted content"}
+		}
+	}
+	return Outcome{Decision: "allow", MatchedRules: []string{"policy.tool"}, Reason: "tool permitted by policy"}
+}
+
+func derefTool(name *string) string {
+	if name == nil {
+		return ""
+	}
+	return *name
+}
+
+func hasValidApproval(p *Policy, f facts.Facts, rule string, refs []string) bool {
+	clock, err := time.Parse(time.RFC3339, f.ClockTS)
+	if err != nil {
+		return false
+	}
+	for _, a := range f.ApprovalState.PriorApprovals {
+		if a.Method != p.Approvals.RequireLocalMethod {
+			continue
+		}
+		if a.DeclassifiedRule != "" && a.DeclassifiedRule != rule {
+			continue
+		}
+		if a.DeclassifiedRule == "" {
+			continue
+		}
+		if a.Scope == "value" {
+			matchedRef := false
+			for _, r := range refs {
+				if a.Subject == r || strings.Contains(a.DeclassifiedRule, r) {
+					matchedRef = true
+					break
+				}
+			}
+			if !matchedRef {
+				continue
+			}
+		}
+		approved, err1 := time.Parse(time.RFC3339, a.ApprovedAt)
+		expires, err2 := time.Parse(time.RFC3339, a.ExpiresAt)
+		if err1 != nil || err2 != nil || clock.Before(approved) || !clock.Before(expires) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// IsPrivateHost reports whether host is an IP literal in a private, loopback,
+// link-local, unspecified, or multicast range. Host names are not resolved.
+func IsPrivateHost(host string) bool {
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil {
+		return false
+	}
+	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+}
