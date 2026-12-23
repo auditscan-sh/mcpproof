@@ -1,0 +1,32 @@
+name: MCPProof audit gate
+description: Verify mcp.lock integrity and live MCP server manifest drift.
+
+inputs:
+  lockfile:
+    description: Path to mcp.lock, relative to the repository root.
+    required: false
+    default: mcp.lock
+  server:
+    description: Server id in the lock file when it holds more than one entry.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version: "1.26"
+        cache: false
+    - name: Run mcpproof verify
+      shell: bash
+      env:
+        MCPPROOF_LOCKFILE: ${{ inputs.lockfile }}
+        MCPPROOF_SERVER: ${{ inputs.server }}
+      run: |
+        args=(verify --lock "$GITHUB_WORKSPACE/$MCPPROOF_LOCKFILE")
+        if [ -n "$MCPPROOF_SERVER" ]; then
+          args+=(--server "$MCPPROOF_SERVER")
+        fi
+        cd "$GITHUB_ACTION_PATH"
+        go run ./cmd/mcpproof "${args[@]}"
