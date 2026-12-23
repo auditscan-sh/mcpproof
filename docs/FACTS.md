@@ -120,7 +120,7 @@ Decision values are those of `mcpproof/receipt/v1`: `allow`, `deny`, `redact`, `
 
 - `allow`: forward or return the message.
 - `deny`: do not forward; return a JSON-RPC error to the client.
-- `redact`: forward only after every registered value in the outbound fields is removed or replaced. If complete redaction cannot be applied, the result is `deny`. A redact decision is protected because it involves registered values and egress.
+- `redact`: forward only after every registered value in the outbound fields is removed or replaced. In the current gate this is enabled by `redaction: {enabled: true}`: literal registered values in the outbound tool name and arguments are replaced with `<vref_...>` placeholders when the call would otherwise be allowed, a `redact` receipt is appended, and the forwarded frame carries no raw registered value. I1, I4, explicit/default `deny`, and I3 approval requirements still take precedence (a combined I3 requirement with secret egress fails closed as `deny I2`). Redaction is not applied to server responses or non-`tools/call` payloads, and observe mode records `redact` while forwarding the original frame. If redaction cannot be applied, the call is denied. A redact decision is protected because it involves registered values and egress.
 - `require_approval`: do not forward until an applicable prior approval exists. The decision record carries `approval_ref` when an approval backs the outcome.
 - `approve`: records an approval act. `declassify`: records that a rule or a registered value reference is declassified for a scope and expiry. Both are decisions on approval events and carry `approval_ref`.
 
@@ -130,6 +130,7 @@ Approvals have these properties:
 - Every approval carries `approved_at` and `method`. `method` names the local approval method, such as `tty:local-user`; policy `approvals.require_local_method` must match. An approval is valid at `clock_ts` when `approved_at <= clock_ts < expires_at` and the method and scope match. An approval without `expires_at` has zero lifetime and covers only the approval event itself.
 - Approvals attest to the local approval method, not a verified human identity (`local_approval_not_identity`).
 - Only prior approvals apply. Facts list earlier approval records in `approval_state.prior_approvals`; approvals granted after the facts were recorded are not part of the decision. A later call that relies on an approval is a new decision with a new facts record that lists that approval.
+- In the current gate, approvals granted by the local approver are persisted to `<state-dir>/approvals.jsonl` (fsynced, 0600) and loaded into `approval_state.prior_approvals` for later decisions. The evaluator still checks method, scope, subject, and clock at `clock_ts`; an expired, wrong-method, wrong-subject, or wrong-rule approval has no effect. A reused I3/I2 approval appends an `allow` receipt with the original `approval_ref`, which `replay` validates against the earlier `approve`/`declassify` event in the verified ledger. `default_ttl_seconds: 0` approvals have no expiry, are not persisted, and are valid at replay only at the approval instant.
 - MCP message content, tool results, and model output never create, extend, or satisfy an approval.
 
 ## 7. Normalized decision facts
@@ -149,8 +150,13 @@ Proposed schema identifier: `mcpproof/facts/v1`. Proposed fields:
 - `egress_extractions`: sorted list of `{kind, host, scheme, source_field}`.
 - `annotations`: pinned advisory snapshot. `annotation_flip`: boolean.
 - `clock_ts`: RFC 3339 time from the recorded clock fact. This is the only time the evaluator sees.
-- `approval_state`: `{prior_approvals: [...]}` with the approval facts available at decision time. Each entry carries `approval_id`, `scope`, `subject` (call digest, session id, or value reference), `method`, `approved_at`, optional `expires_at`, and optional `declassified_rule`.
+- `approval_state`: `{prior_approvals: [...]}` with the approval facts available at decision time. Each entry carries `approval_id`, `scope`, `subject` (call digest, session id, or value reference), `method`, `approved_at`, optional `expires_at`, and optional `declassified_rule` (present for `declassify` events; `approve` events leave it empty).
+- `call_digest`, `session_id`: optional additive fields present on `tools/call` decisions. `call_digest` is `sha256:` plus the SHA-256 of the RFC 8785 canonical `params` object; `session_id` is the gate session id. They let deterministic `call`/`session` scoped approvals and the CEL `facts` map apply without reading external state.
 - `policy_digest`, `registry_digest`, `lock_digest`, `manifest_digest`: `sha256:` digests of the pinned inputs. The first three are pinned into each decision; all four appear in the receipt.
+
+### CEL rules over facts
+
+Policy `rules[].when` expressions are compiled with CEL against a single variable `facts`, which is the decoded JSON object of the facts document above (dynamic map; absent optional fields are simply absent keys). Expressions must return a bool. Evaluation order is: hard I1, I2 (deny unless redaction applies), I4, then rules in declaration order, then the tool table/I3/default path. The first matching rule returns its `decision`, `id`, and `reason`; a rule `allow` cannot bypass an active I2 redaction (it becomes `redact`). Compile errors reject the policy. Runtime errors, evaluation errors, or non-bool results fail closed as `deny` with `matched_rules: ["policy.rule_error"]`. CEL rules read only `facts`; no clock, network, randomness, or environment functions are declared.
 
 Example. Elided facts for a call that carries one registered secret and one URL:
 

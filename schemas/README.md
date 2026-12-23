@@ -8,7 +8,7 @@ Draft v1 JSON Schema (draft 2020-12) contracts for MCPProof artifacts and local 
 | --- | --- | --- |
 | `mcpproof/agentwire/v1` | `agentwire-v1.schema.json` | Normalized event for one mediated JSON-RPC 2.0 message: raw hash and size, parsed message, typed policy projection. |
 | `mcpproof/mcp.lock/v1` | `mcp.lock-v1.schema.json` | `mcp.lock`: approved server identity, tool, resource, and prompt hashes, analyzer records, optional self-integrity checksum. |
-| `mcpproof/policy/v1` | `policy-v1.schema.json` | Local policy: defaults, egress, secret registry refs, per-tool effects, approvals, optional rule list. |
+| `mcpproof/policy/v1` | `policy-v1.schema.json` | Local policy: defaults, egress, secret registry refs, per-tool effects, approvals, optional rule list, optional redaction enablement. |
 | `mcpproof/receipt/v1` | `receipt-v1.schema.json` | Signed decision record: redacted event hash, decision, matched rules, input digests, label summary, value refs, egress extractions, limitations, signatures. |
 | `mcpproof/ledger/v1` | `ledger-v1.schema.json` | Ledger segment and checkpoint bundle for offline verification: RFC 9162-shape signed tree head, entries, optional pinned checkpoint. |
 | `mcpproof/checkpoint/v1` | `checkpoint-v1.schema.json` | Signed Merkle tree head emitted by `checkpoint pin` and checked by `verify-ledger --pinned-checkpoint`. |
@@ -16,7 +16,7 @@ Draft v1 JSON Schema (draft 2020-12) contracts for MCPProof artifacts and local 
 
 ## Stability
 
-v1. Schema identifiers, field names, and required fields are frozen as of 2026-12-23. Breaking changes require a new schema version and an ADR. Additive optional fields may be added within v1. Policy `secrets.registry_digest` accepts a `sha256:` digest or `"auto"` (ADR 0007).
+v1. Schema identifiers, field names, and required fields are frozen as of 2026-12-23. Breaking changes require a new schema version and an ADR. Additive optional fields may be added within v1. Policy `secrets.registry_digest` accepts a `sha256:` digest or `"auto"` (ADR 0007). Optional policy `redaction: {enabled}` is additive (ADR 0009); `rules[].when` expressions are CEL over the `facts` variable.
 
 ## Canonicalization and digests
 

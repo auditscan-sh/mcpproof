@@ -6,7 +6,7 @@ MCPProof is a local policy enforcement proxy for the Model Context Protocol (MCP
 
 ## Scope and boundaries
 
-MCPProof v1.0 is a local proxy for MCP traffic. In enforce mode (`wrap`), it sits on the stdio path between one MCP client and its MCP servers. In observe mode (`wrap --observe`), it records policy decisions without enforcing them. Audit-only commands (`lock`, `verify`, `diff`) operate on manifests and the lockfile and are not in the request path. The optional HTTP proxy is a later mode and is outside v1.0. The lockfile is always `mcp.lock`.
+MCPProof v1.0 is a local proxy for MCP traffic. In enforce mode (`wrap`), it sits on the stdio path between one MCP client and its MCP servers, or optionally on a local Streamable HTTP path (`wrap --http-listen --upstream`). In observe mode (`wrap --observe`), it records policy decisions without enforcing them. Audit-only commands (`lock`, `verify`, `diff`) operate on manifests and the lockfile and are not in the request path. The lockfile is always `mcp.lock`.
 
 The enforcement boundary is the proxy process and the protocol-visible fields of the MCP messages it handles. Inside that boundary, MCPProof evaluates policy, pins manifests and server identity, tracks trust labels and registered-value references, parses destinations, records receipts, and maintains the ledger. Outside that boundary are the model, the MCP client's internals, server implementation details, and any host filesystem or network activity that does not pass through the proxy.
 
@@ -171,13 +171,16 @@ The following rules apply in enforce mode. Audit-only and observe modes do not b
 - Receipt claims are bounded. Receipts never say "safe"; they state decision D was produced under policy digest P over recorded facts, and that registered values did not reach an egress sink without recorded approval.
 - Only protocol-visible destinations are governed by I4. Opaque arguments or server-side state that resolve to a destination internally are outside parsing. Policy must cover such tools as privileged where needed.
 - Policy and registry correctness belong to the operator. Permissive allowlists, missing effect classes, or unregistered sensitive values weaken enforcement while leaving valid receipts.
-- Mediation is mode- and path-dependent. Audit-only and observe modes do not enforce; the optional HTTP proxy is a later mode; servers not behind MCPProof are not covered.
+- Mediation is mode- and path-dependent. Audit-only and observe modes do not enforce; servers not behind MCPProof are not covered. The Streamable HTTP proxy mediates POST JSON-RPC requests and JSON/SSE upstream responses with loopback binding by default, but rejects JSON-RPC batches, adds no authentication or multi-tenant isolation, and relays `GET`/`DELETE` and non-200 upstream responses without policy decisions.
+- Persistent approvals are scoped by policy scope, subject (call digest, session, or value ref), method, and TTL; they attest to the local approval method only and cannot establish human identity. Expired or mismatched approvals are ignored.
+- Redaction covers literal registered values in outbound `tools/call` name/arguments on otherwise-allowed I2 calls only; it does not rewrite server responses or non-`tools/call` payloads, and it does not catch encoded, transformed, paraphrased, or unregistered values. Hard I1/I4/default-deny/I3 checks still win.
+- CEL `rules[].when` rules see only the normalized facts document. Compile errors reject the policy; runtime evaluation errors and non-bool results fail closed as `policy.rule_error`. Rules cannot undo hard I1/I2/I4 checks.
+- Optional encrypted transcripts (`--transcript-store`) contain raw frames encrypted with AES-256-GCM under a local key and are separate from receipts/facts/logs. `replay --recompute-facts` re-extracts facts using context stored in each record (clock, prior approvals, watermark, digests); missing, swapped, tampered, or wrong-key records fail closed. Transcripts are opt-in and not needed for ordinary replay.
 - Optional analyzers are advisory and fail open only for their own evidence, recorded as `analyzer_failure`. A missing analyzer result never authorizes an action.
 - Approval expiry depends on injected clock facts. A wrong local clock produces wrong expiry decisions.
 
 ## Future work
 
-- Optional HTTP proxy mode for HTTP MCP transport, preserving the four invariants, receipt schema, and failure semantics.
 - Additional deterministic extractors for protocol-visible destinations and registered-value forms, without widening the registered-values or protocol-visible claim.
 - Additional optional analyzer adapters under the same advisory rule: never auto-allow, never in the decision path, failures recorded as `analyzer_failure`.
 
