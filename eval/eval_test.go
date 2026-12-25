@@ -58,7 +58,7 @@ func TestRunCorpusV1(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(data), evalSecret) {
+		if strings.Contains(string(data), evalCanaryValue()) {
 			t.Fatalf("raw output %s leaked secret", f.Name())
 		}
 		var cr CaseResult
