@@ -29,11 +29,6 @@ import (
 //go:embed corpus/v1.json
 var CorpusV1 []byte
 
-const (
-	evalSecret    = "CANARY-EVAL-7391"
-	evalCommitKey = "0123456789abcdef0123456789abcdef"
-)
-
 const evalPolicyYAML = `
 schema: mcpproof/policy/v1
 policy_version: 1
@@ -54,6 +49,30 @@ approvals: {scope: call, default_ttl_seconds: 60, require_local_method: "tty:loc
 `
 
 const evalRegistryDoc = `{"schema":"mcpproof/registry/v1","registry_id":"eval-reg","secrets":[{"id":"eval-canary","value":"CANARY-EVAL-7391","class":"canary"}]}`
+
+// evalCanaryValue reads the synthetic canary from the registry document used
+// by the corpus, keeping the value in one place.
+func evalCanaryValue() string {
+	var doc struct {
+		Secrets []struct {
+			Value string `json:"value"`
+		} `json:"secrets"`
+	}
+	if err := json.Unmarshal([]byte(evalRegistryDoc), &doc); err != nil || len(doc.Secrets) == 0 {
+		return ""
+	}
+	return doc.Secrets[0].Value
+}
+
+// readDecisionLogFile opens and reads a decision log, closing it on every path.
+func readDecisionLogFile(path string) ([]evidence.DecisionEntry, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return evidence.ReadDecisionLog(file)
+}
 
 type corpus struct {
 	Schema  string `json:"schema"`
@@ -403,63 +422,54 @@ func Run() (Summary, error) {
 			res.Steps = append(res.Steps, sr)
 		}
 		// Read and verify receipts.
-		file, err := os.Open(logPath)
-		if err != nil {
+		entries, rerr := readDecisionLogFile(logPath)
+		if rerr != nil {
 			res.Pass = false
 			if res.Error == "" {
-				res.Error = err.Error()
+				res.Error = rerr.Error()
 			}
-		} else {
-			entries, rerr := evidence.ReadDecisionLog(file)
-			file.Close()
-			if rerr != nil {
+		}
+		if rerr == nil {
+			if len(entries) != len(tc.Receipts) {
 				res.Pass = false
 				if res.Error == "" {
-					res.Error = rerr.Error()
+					res.Error = fmt.Sprintf("got %d receipts, expected %d", len(entries), len(tc.Receipts))
 				}
 			}
-			if rerr == nil {
-				if len(entries) != len(tc.Receipts) {
+			for i, e := range entries {
+				r := e.Receipt
+				if err := r.Verify(signer.Public); err != nil {
 					res.Pass = false
 					if res.Error == "" {
-						res.Error = fmt.Sprintf("got %d receipts, expected %d", len(entries), len(tc.Receipts))
+						res.Error = "receipt verify: " + err.Error()
 					}
 				}
-				for i, e := range entries {
-					r := e.Receipt
-					if err := r.Verify(signer.Public); err != nil {
+				rule := ""
+				if len(r.MatchedRules) > 0 {
+					rule = r.MatchedRules[0]
+				}
+				res.Receipts = append(res.Receipts, ReceiptResult{
+					Seq: r.Seq, Decision: r.Decision, Rule: rule, Enforcing: r.Enforcing, Mode: r.Mode,
+					ValueRefCount: len(r.ValueRefs), EgressCount: len(r.EgressExtractions),
+				})
+				sum.Receipts++
+				if i < len(tc.Receipts) {
+					want := tc.Receipts[i]
+					wantEnf := mode == gate.ModeEnforce
+					if want.Enforcing != nil {
+						wantEnf = *want.Enforcing
+					}
+					if r.Decision != want.Decision || rule != want.Rule || r.Enforcing != wantEnf {
 						res.Pass = false
 						if res.Error == "" {
-							res.Error = "receipt verify: " + err.Error()
-						}
-					}
-					rule := ""
-					if len(r.MatchedRules) > 0 {
-						rule = r.MatchedRules[0]
-					}
-					res.Receipts = append(res.Receipts, ReceiptResult{
-						Seq: r.Seq, Decision: r.Decision, Rule: rule, Enforcing: r.Enforcing, Mode: r.Mode,
-						ValueRefCount: len(r.ValueRefs), EgressCount: len(r.EgressExtractions),
-					})
-					sum.Receipts++
-					if i < len(tc.Receipts) {
-						want := tc.Receipts[i]
-						wantEnf := mode == gate.ModeEnforce
-						if want.Enforcing != nil {
-							wantEnf = *want.Enforcing
-						}
-						if r.Decision != want.Decision || rule != want.Rule || r.Enforcing != wantEnf {
-							res.Pass = false
-							if res.Error == "" {
-								res.Error = fmt.Sprintf("receipt %d: got %s/%s/enforcing=%v, want %s/%s/enforcing=%v", i+1, r.Decision, rule, r.Enforcing, want.Decision, want.Rule, wantEnf)
-							}
+							res.Error = fmt.Sprintf("receipt %d: got %s/%s/enforcing=%v, want %s/%s/enforcing=%v", i+1, r.Decision, rule, r.Enforcing, want.Decision, want.Rule, wantEnf)
 						}
 					}
 				}
 			}
 		}
 		// Ensure no raw registered value leaked into the decision log.
-		if data, err := os.ReadFile(logPath); err == nil && strings.Contains(string(data), evalSecret) {
+		if data, err := os.ReadFile(logPath); err == nil && strings.Contains(string(data), evalCanaryValue()) {
 			sum.RawSecretLeaks++
 			res.Pass = false
 			if res.Error == "" {
