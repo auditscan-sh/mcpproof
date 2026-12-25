@@ -1,6 +1,6 @@
 # Status
 
-MCPProof is pre-alpha. The runtime, policy, inspection, and evidence paths below are implemented and tested; interfaces may change before `v1.0.0`.
+MCPProof is at v1.0.0. The runtime, policy, inspection, and evidence paths below are implemented and tested. The v1.0.0 release was owner-approved without a completed independent external human security review; see Still open and the threat model for remaining limits.
 
 ## Working today
 
@@ -20,7 +20,7 @@ MCPProof is pre-alpha. The runtime, policy, inspection, and evidence paths below
 
 ## Still open
 
-- Independent external human security review; signed `v1.0.0` release and launch.
+- Independent external human security review (not completed for the owner-approved v1.0.0 release; use `docs/REVIEW_PACKET.md`).
 - Adaptive-attacker evaluation round; larger real-world skill/MCP benchmark corpus (AuditScan side); optional minimal AuditScan frontend.
 - Documented scope limit: redaction covers literal registered values in outbound `tools/call` name/arguments only; rules requesting redaction on content messages fail closed instead.
 

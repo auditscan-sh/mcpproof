@@ -28,7 +28,7 @@ MCPProof is a local policy gateway for the Model Context Protocol. It sits betwe
 
 No model calls in the decision path. No remote policy service required.
 
-**Pre-alpha:** Core functionality is implemented and tested, including HTTP locks, policy packs, skill preflight, an OpenCode guard plugin, and an optional container sandbox. Independent security review and a stable release are still pending. See [implementation status](docs/STATUS.md).
+**v1.0.0:** Core functionality is implemented and tested, including HTTP locks, policy packs, skill preflight, an OpenCode guard plugin, and an optional container sandbox. An independent external human security review has not been completed; see [implementation status](docs/STATUS.md) and the [threat model](docs/THREAT_MODEL.md) for scope, guarantees, and limitations.
 
 For a walkthrough and example workflow, read the [MCPProof practice guide](https://auditscan.sh/guides/mcpproof.html).
 
