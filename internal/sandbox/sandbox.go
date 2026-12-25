@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -633,13 +634,17 @@ func (l Launcher) Command(ctx context.Context) (*exec.Cmd, error) {
 
 // Run starts the command and waits for it to finish. The returned error wraps
 // the underlying exec error, so errors.Is(err, exec.ErrNotFound) and
-// *exec.ExitError checks continue to work.
+// *exec.ExitError checks continue to work. A missing executable matches both
+// exec.ErrNotFound and fs.ErrNotExist on every platform.
 func (l Launcher) Run(ctx context.Context) error {
 	cmd, err := l.Command(ctx)
 	if err != nil {
 		return err
 	}
 	if err := cmd.Run(); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("sandbox: run %q: %w: %w", cmd.Args[0], exec.ErrNotFound, err)
+		}
 		return fmt.Errorf("sandbox: run %q: %w", cmd.Args[0], err)
 	}
 	return nil

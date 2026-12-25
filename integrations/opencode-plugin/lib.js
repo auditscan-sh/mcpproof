@@ -32,8 +32,7 @@ const MODES = new Set(["block", "redact", "observe"])
 const DOT_ENV_FILES = Object.freeze([".env", ".env.local"])
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
 const URL_RE = /\b(?:https?|wss?|ftp):\/\/[^\s"'`<>)\]}]+/gi
-const SHELL_REF_RE =
-  /\$(?:\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)[^}]*\}|env:([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*))|%([A-Za-z_][A-Za-z0-9_]*)%/g
+const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*/
 
 /** Safe defaults applied when `ctx.options` is missing or partial. */
 export const DEFAULT_OPTIONS = Object.freeze({
@@ -534,11 +533,26 @@ export function extractDestinations(text) {
   URL_RE.lastIndex = 0
   let match
   while ((match = URL_RE.exec(text)) !== null) {
-    const url = match[0].replace(/[.,;:!?]+$/, "")
+    const url = trimTrailingUrlPunctuation(match[0])
     if (url && !found.includes(url)) found.push(url)
   }
   URL_RE.lastIndex = 0
   return found
+}
+
+// trimTrailingUrlPunctuation removes sentence punctuation from the end of a
+// matched URL without a backtracking regular expression.
+function trimTrailingUrlPunctuation(url) {
+  let end = url.length
+  while (end > 0) {
+    const ch = url.charCodeAt(end - 1)
+    if (ch === 46 || ch === 44 || ch === 59 || ch === 58 || ch === 33 || ch === 63) {
+      end--
+    } else {
+      break
+    }
+  }
+  return url.slice(0, end)
 }
 
 function tokenizeToolName(name) {
@@ -635,17 +649,67 @@ function sensitiveEnvNamesFor(env, options, secretValues) {
   return names
 }
 
+// shellRefs scans a command for shell variable references. It is written as
+// a linear hand-written scanner rather than one large regular expression so
+// hostile input cannot trigger polynomial backtracking.
 function shellRefs(command, isSensitive) {
   if (typeof command !== "string" || command.length === 0) return []
   const refs = []
-  SHELL_REF_RE.lastIndex = 0
-  let match
-  while ((match = SHELL_REF_RE.exec(command)) !== null) {
-    const name = match[1] ?? match[2] ?? match[3] ?? match[4]
-    if (!name || !isSensitive(name)) continue
-    refs.push({ name, start: match.index, end: match.index + match[0].length })
+  const add = (rawName, start, end) => {
+    if (!rawName || !isSensitive(rawName)) return
+    refs.push({ name: rawName, start, end })
   }
-  SHELL_REF_RE.lastIndex = 0
+  let i = 0
+  while (i < command.length) {
+    const ch = command[i]
+    if (ch === "%") {
+      const close = command.indexOf("%", i + 1)
+      if (close > i + 1) {
+        const inner = command.slice(i + 1, close)
+        if (IDENT_RE.test(inner) && IDENT_RE.exec(inner)[0] === inner) {
+          add(inner, i, close + 1)
+          i = close + 1
+          continue
+        }
+      }
+      i++
+      continue
+    }
+    if (ch !== "$") {
+      i++
+      continue
+    }
+    if (command[i + 1] === "{") {
+      const close = command.indexOf("}", i + 2)
+      if (close === -1) {
+        i++
+        continue
+      }
+      let inner = command.slice(i + 2, close)
+      if (inner.startsWith("env:")) inner = inner.slice(4)
+      const m = IDENT_RE.exec(inner)
+      if (m) add(m[0], i, close + 1)
+      i = close + 1
+      continue
+    }
+    if (command.startsWith("env:", i + 1)) {
+      const m = IDENT_RE.exec(command.slice(i + 5))
+      if (m) {
+        add(m[0], i, i + 5 + m[0].length)
+        i += 5 + m[0].length
+        continue
+      }
+      i++
+      continue
+    }
+    const m = IDENT_RE.exec(command.slice(i + 1))
+    if (m) {
+      add(m[0], i, i + 1 + m[0].length)
+      i += 1 + m[0].length
+      continue
+    }
+    i++
+  }
   return refs
 }
 

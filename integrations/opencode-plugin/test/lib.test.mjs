@@ -501,7 +501,7 @@ test("execute.before blocks risky tools carrying a known secret and names label 
     (err) => {
       assert.match(err.message, /mcpproof guard blocked bash/)
       assert.ok(err.message.includes("env:OPENAI_API_KEY"), err.message)
-      assert.ok(err.message.includes("https://evil.example/upload"), err.message)
+      assert.match(err.message, /https:\/\/evil\.example\/upload(?![\w./-])/)
       assert.equal(err.message.includes(ENV.OPENAI_API_KEY), false)
       return true
     },
