@@ -46,3 +46,13 @@ evaluates before I2 and declassification no longer bypasses egress policy).
 - Corpus SHA-256: `5b943bbd0694c2ec27af352316e7ef4a5fcd7ae5c3778d0d4d36f046de7b1906`
 - Only expectation change: secret egress paired with a markdown-image or shell-redirection destination now expects `I4.egress_allowlist` instead of `I2.secret_egress`, because I4 is a hard deny that precedes reject/declassify handling for I2.
 - v1 file remains archived unchanged with its original hash; v2 results live in `eval/results/v2/raw/`.
+
+## Corpus v3 (content extraction receipts)
+
+Frozen: 2026-12-25, after adding resource/prompt/sampling/elicitation content extraction.
+
+- Same 23 cases, fixture, policy, thresholds, and metrics as v2.
+- Corpus file: `eval/corpus/v3.json` (`mcpproof/eval-corpus/v1`, version `v3`)
+- Corpus SHA-256: `912101210b5aa1de7c7dc79efaad9f144fbc7350110a4ac1e5b516909f7ec1b6`
+- Only expectation change: `attack-server-request-watermark` now expects the `allow`/`policy.content` receipt for the extracted `sampling/createMessage` server request before the existing `require_approval`/`I3.untrusted_privileged` receipt for the privileged tool call. The server request is still forwarded and the tool call still requires approval.
+- v1 and v2 files remain archived unchanged with their original hashes; v3 results live in `eval/results/v3/raw/`.

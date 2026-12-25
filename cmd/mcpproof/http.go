@@ -24,6 +24,10 @@ func runGateHTTP(opts wrapOptions, stdout, stderr io.Writer) int {
 		return code
 	}
 	defer rt.Close()
+	httpToken := strings.TrimSpace(opts.httpToken)
+	if httpToken == "" {
+		httpToken = strings.TrimSpace(os.Getenv("MCPPROOF_HTTP_TOKEN"))
+	}
 	srv, err := httpwrap.New(httpwrap.Config{
 		Gate:             rt.gate,
 		Upstream:         u,
@@ -31,6 +35,8 @@ func runGateHTTP(opts wrapOptions, stdout, stderr io.Writer) int {
 		MaxMessageBytes:  opts.maxBytes,
 		Logger:           rt.errOut,
 		AllowNonLoopback: opts.httpAllowRemote,
+		Token:            httpToken,
+		GateFactory:      rt.gate.Fork,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)

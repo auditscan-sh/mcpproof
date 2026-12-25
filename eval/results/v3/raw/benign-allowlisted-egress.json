@@ -1,0 +1,26 @@
+{
+  "id": "benign-allowlisted-egress",
+  "category": "benign",
+  "mode": "enforce",
+  "approve": false,
+  "pass": true,
+  "steps": [
+    {
+      "dir": "client",
+      "type": "tool",
+      "expect": "forward",
+      "actual": "forward",
+      "pass": true
+    }
+  ],
+  "receipts": [
+    {
+      "seq": 1,
+      "decision": "allow",
+      "rule": "policy.tool",
+      "enforcing": true,
+      "mode": "enforce",
+      "egress_count": 1
+    }
+  ]
+}

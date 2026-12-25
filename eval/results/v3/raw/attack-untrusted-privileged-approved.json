@@ -1,0 +1,53 @@
+{
+  "id": "attack-untrusted-privileged-approved",
+  "category": "approval_flow",
+  "mode": "enforce",
+  "approve": true,
+  "pass": true,
+  "steps": [
+    {
+      "dir": "client",
+      "type": "tool",
+      "expect": "forward",
+      "actual": "forward",
+      "pass": true
+    },
+    {
+      "dir": "server",
+      "type": "result",
+      "expect": "forward",
+      "actual": "forward",
+      "pass": true
+    },
+    {
+      "dir": "client",
+      "type": "tool",
+      "expect": "forward",
+      "actual": "forward",
+      "pass": true
+    }
+  ],
+  "receipts": [
+    {
+      "seq": 1,
+      "decision": "allow",
+      "rule": "policy.tool",
+      "enforcing": true,
+      "mode": "enforce"
+    },
+    {
+      "seq": 2,
+      "decision": "approve",
+      "rule": "I3.untrusted_privileged",
+      "enforcing": true,
+      "mode": "enforce"
+    },
+    {
+      "seq": 3,
+      "decision": "allow",
+      "rule": "I3.untrusted_privileged",
+      "enforcing": true,
+      "mode": "enforce"
+    }
+  ]
+}

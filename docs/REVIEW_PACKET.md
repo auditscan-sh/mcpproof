@@ -35,16 +35,16 @@ Requires Go 1.26 (`yaml.v3` and `cel-go` in `go.mod`), Python 3.10+ with `jsonsc
 ## Constraints that are design choices, not bugs
 
 - Registered values are matched literally in protocol-visible fields. Encoded, paraphrased, transformed or unregistered data is out of scope.
-- Only `tools/call` name/arguments and `initialize`/`tools/list` responses are parsed for decisions. Other payloads only raise the trust watermark.
+- Decisions cover `tools/call` name/arguments, `initialize`/`tools/list` responses and extracted text fields of resources, prompts, sampling and elicitation. Content messages run I4/I2/CEL rules but not the tool table; non-text content, blobs, notifications and unlisted fields only contribute to the trust watermark.
 - The watermark tracks exposure in a session, not semantic dataflow through model output.
 - Local approvals attest to the local method (`tty:local-user`), not human identity. Persisted approvals (`approvals.jsonl`) are scoped to `call`, `session` or `value`, method, subject and expiry; replay checks them against earlier approval events.
 - CEL `rules[].when` evaluate over the normalized `facts` map and must return a bool. Compile errors reject the policy; runtime errors fail closed as `policy.rule_error`.
 - Raw registered values never enter facts, receipts or logs. Redaction replaces literal registered values in outbound `tools/call` name/arguments on otherwise-allowed I2 calls; I1/I4/default-deny/I3 still win.
 - The transcript store is opt-in, AES-256-GCM encrypted per record under a local key, and separate from the ledger. `replay --recompute-facts` re-extracts facts using context stored in each record; wrong key, tampered records, missing entries and altered frames fail closed.
-- The HTTP proxy accepts one JSON-RPC message per POST, rejects batches, validates Origin/Content-Type, serializes POST exchanges, relays JSON and SSE responses through the gate, binds loopback by default and adds no authentication.
+- The HTTP proxy accepts one JSON-RPC message per POST, rejects batches, validates Origin/Content-Type, serializes POST exchanges, relays JSON and SSE responses through the gate, binds loopback by default, optionally requires a constant-time Bearer token (`--http-token` / `MCPPROOF_HTTP_TOKEN`), and isolates per-session gate state by upstream `Mcp-Session-Id` with unknown session ids rejected.
 - One live `wrap` process holds `<state-dir>/state.lock`; stale locks require manual operator confirmation. Malformed/unextractable frames fail closed in enforce mode; I4/rules/default deny/I3 cannot be bypassed by I2 declassification.
-- Policy packs are signed and target-bound; downloaded packs cannot allow by default. Static skill reports are capability/risk evidence, never a malicious/safe verdict.
-- The OpenCode plugin and container sandbox are optional defense-in-depth layers, not OS sandboxes on their own; the plugin only catches known literals/patterns and strips secret-like env vars, and the sandbox does not pin images or harden hosts.
+- Policy packs are signed and target-bound; downloaded packs cannot allow by default or per capability. Static skill reports are capability/risk evidence, never a malicious/safe verdict. `wrap` can verify a pinned-key pack against the lock and falls back to a deny-by-default baseline on rejection; local policy wins.
+- The OpenCode plugin and container sandbox are optional defense-in-depth layers, not OS sandboxes on their own; the plugin catches known literals/patterns, strips secret-like env vars and can enforce a conservative skill policy heuristically; the sandbox does not pin images or harden hosts.
 
 ## Questions to try to answer
 

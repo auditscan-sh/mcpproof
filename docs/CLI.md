@@ -87,7 +87,11 @@ With `--policy`, `wrap` runs the gate over stdio. With `--http-listen` and `--up
 
 | Flag | Meaning |
 | --- | --- |
-| `--policy PATH` | Policy file, YAML or JSON (`mcpproof/policy/v1`). Required for gate/HTTP mode. |
+| `--policy PATH` | Policy file, YAML or JSON (`mcpproof/policy/v1`). Required for gate/HTTP mode unless a policy pack flag is used; a local policy always overrides policy pack flags. |
+| `--policy-pack FILE` | Verified `mcp-policy` pack used when `--policy` is absent. |
+| `--policy-pack-dir DIR` | Directory of signed packs; selects the newest verified pack matching the locked server name and tool set. |
+| `--policy-pack-key PATH` | Trusted Ed25519 public key file (PEM, base64, or hex) used to verify `--policy-pack`/`--policy-pack-dir`; required with pack flags. |
+| `--policy-pack-digest DIGEST` | Optional `sha256:<64 hex>` target identity digest filter for pack selection. |
 | `--registry PATH` | Registered values JSON. Defaults to an empty registry with the policy's `secrets.registry_id`. |
 | `--lock PATH` | Lock file (default `mcp.lock`), integrity-checked before startup. |
 | `--server ID` | Locked server to enforce. Defaults to the only entry. |
@@ -98,7 +102,8 @@ With `--policy`, `wrap` runs the gate over stdio. With `--http-listen` and `--up
 | `--transcript-key PATH` | Transcript key file (default `<state-dir>/transcript.key`, created `0600`). Requires `--transcript-store`. |
 | `--http-listen ADDR` | HTTP mode listen address (for example `127.0.0.1:8765`). |
 | `--upstream URL` | HTTP mode upstream MCP endpoint (`http://` or `https://`). |
-| `--http-allow-remote` | Permit a non-loopback `--http-listen` address. The proxy adds no authentication. |
+| `--http-allow-remote` | Permit a non-loopback `--http-listen` address. Optional Bearer token auth is available with `--http-token`. |
+| `--http-token TOKEN` | Require `Authorization: Bearer TOKEN` on local HTTP requests; the matching header is consumed and not forwarded upstream. Prefer the `MCPPROOF_HTTP_TOKEN` environment variable so the token is not visible in process arguments. |
 | `--sandbox BACKEND` | Run the stdio server in `docker`, `podman`, or `none`. Optional container isolation; requires the matching runtime on PATH. |
 | `--sandbox-image IMAGE` | Container image for `--sandbox` (required for docker/podman; operator pins the image). |
 | `--sandbox-mount SRC=DST[:ro]` | Repeatable bind mount; `:ro` makes the mount read-only. |
@@ -106,7 +111,9 @@ With `--policy`, `wrap` runs the gate over stdio. With `--http-listen` and `--up
 | `--sandbox-network MODE` | Container network mode (default `none`). |
 | `--sandbox-memory SIZE`, `--sandbox-cpus N`, `--sandbox-pids N` | Optional container resource limits. |
 
-Sandbox mode launches the server inside the container with `--rm -i`, read-only root, `--cap-drop ALL`, `no-new-privileges`, tmpfs `/tmp`, explicit mounts/env names, and no network by default. It is optional and does not replace policy enforcement; lock/verify still use the stored server command.
+Sandbox mode launches the server inside the container with `--rm -i`, read-only root, `--cap-drop ALL`, `no-new-privileges`, tmpfs `/tmp`, explicit mounts/env names, and no network by default. It is optional and does not replace policy enforcement; lock/verify still use the stored server command. See [internal/sandbox/README.md](../internal/sandbox/README.md) for Windows/macOS runtime guidance.
+
+Policy packs at runtime: when `--policy` is absent, `wrap` verifies `--policy-pack FILE` or scans `--policy-pack-dir DIR` with `--policy-pack-key`. A pack is accepted only when its signature, expiry, conservative-policy rules, target `server_name` and (when listed) exact lock tool names all match; `--policy-pack-digest` additionally filters by target identity digest. The matched pack's `mcpproof/policy/v1` document becomes the runtime policy and is recorded as the policy digest in receipts. Missing, expired, tampered, mismatched or invalid packs are rejected with a warning and `wrap` falls back to the conservative deny-by-default baseline (empty tools, empty egress allowlist, no approval channel); an unreadable trust key file exits with failure. If `--policy` and pack flags are both given, the local policy wins and the pack is ignored with a notice.
 
 Keep `signing.key`, `commit.key` and `transcript.key` private (all `0600`). `signing.pub` is what `verify-receipt` needs. Do not commit `.mcpproof/` or transcript stores. `wrap` takes an exclusive lock on the state directory (`<state-dir>/state.lock`, recording PID, timestamp and a random token) before creating or loading keys, so two gate processes cannot share a state directory. A lock left by a crashed process is not stolen automatically; verify the recorded PID is gone and remove the file manually.
 
@@ -120,6 +127,7 @@ In enforce mode:
 - I2 denies a registered value paired with an extracted destination unless an approval declassifies it, or redaction applies. I4, rules, default deny and I3 requirements are evaluated before declassification is offered; a declassification records `declassify` and `allow` receipts with `approval_ref` and `declassified_rule: "I2.secret_egress"`.
 - I3 raises the session trust watermark from `system` as results and external content are seen. A privileged or `require_approval_when_untrusted` tool at an untrusted watermark asks the local approver (`tty:local-user` on a terminal, or `MCPPROOF_APPROVER_CMD`). Approval records `approve` then `allow` with `approval_ref`; refusal or no approver records `require_approval` and returns `-32021`.
 - I4 denies egress outside the allowlist, markdown link previews, shell redirections and private-range IP hosts (`-32020`).
+- Content extraction covers `resources/read` results, `prompts/get` arguments/results, `sampling/createMessage` requests and client responses, and `elicitation/create` requests and client responses. These messages produce signed receipts, run I4/I2 and CEL rules, and are not governed by the tool table/defaults. Denied client requests or server responses return `-32020` to the client; denied client responses or server requests return `-32020` to the server (stdio pipe or an upstream HTTP POST). Raw content is never rewritten; I2 on content always denies.
 - Malformed, mixed or unparseable JSON-RPC frames (including batches) are rejected in enforce mode instead of forwarded; observe mode still forwards them and records warnings. Invalid `tools/call` payloads produce a deny receipt.
 - `tools/list` pagination is accumulated and checked against all locked tools; unknown/changed tool entries are denied immediately, cursor loops and excessive pages are denied.
 - Every decision is appended with fsync to `<state-dir>/decisions.jsonl` before forwarding or replying. A ledger failure blocks protected actions with `-32022` (`LEDGER_UNAVAILABLE`).
@@ -140,9 +148,10 @@ Observe mode records the same receipts with `enforcing:false` and forwards every
 - `POST /mcp` requires `Content-Type: application/json` and accepts one JSON-RPC 2.0 message. Batches, malformed JSON, non-JSON-RPC bodies and oversize bodies are rejected with `400`/`413`/`415` and never forwarded. Requests carrying an `Origin` header must have a loopback HTTP origin, otherwise they are rejected with `403`. POST exchanges are serialized so concurrent clients cannot collide on JSON-RPC ids in the shared pending table. Gate denials return HTTP `200` with a JSON-RPC error body; redacted calls send the redacted body upstream.
 - Upstream `application/json` responses pass through `HandleServer` before relay. Gate replacements become the returned JSON-RPC error. Upstream 200 JSON bodies that fail JSON-RPC parsing (including batch arrays) are replaced with a `502` JSON-RPC error instead of being relayed.
 - Upstream `text/event-stream` responses stream event by event. Each event whose `data:` payload is a JSON-RPC message passes through `HandleServer`; gate replacements emit a new `event: message` SSE event and suppress the original event. JSON-like event payloads that fail JSON-RPC parsing are replaced with an SSE error event; non-JSON/comment-only events relay unchanged. The same applies to `GET /mcp` SSE streams.
-- Client request headers (session id, protocol version, authorization) are forwarded upstream minus hop-by-hop headers and `Accept-Encoding`, which the proxy manages so bodies can be inspected. Upstream response headers, including `Mcp-Session-Id`, are returned to the client.
+- With `--http-token` (or `MCPPROOF_HTTP_TOKEN`), every request must carry a matching `Authorization: Bearer <token>` checked in constant time; missing/wrong tokens get `401` with `WWW-Authenticate: Bearer`, and the matching header is removed before forwarding upstream.
+- Client request headers (session id, protocol version, authorization) are forwarded upstream minus hop-by-hop headers and `Accept-Encoding`, which the proxy manages so bodies can be inspected; when `--http-token` is set the matched proxy authorization is consumed. Upstream response headers, including `Mcp-Session-Id`, are returned to the client.
 - Non-200 upstream statuses (for example `202` for notifications) and `DELETE /mcp` relay without policy decisions. Other paths return `404`; other methods return `405`.
-- Binding is loopback unless `--http-allow-remote` is passed; `:PORT` normalizes to `127.0.0.1`. One proxy instance runs one gate session. JSON-RPC ids are assumed unique among active requests.
+- Binding is loopback unless `--http-allow-remote` is passed; `:PORT` normalizes to `127.0.0.1`. Each `initialize` POST creates an independent forked gate (own session id, pending tables, pagination tracker and trust watermark) and is bound to the upstream-issued `Mcp-Session-Id` returned in the response headers. Later POST/GET/DELETE requests with that session header route to the same gate; an unknown non-empty session id is rejected with `404` rather than resetting trust state. Requests without a session header fall back to the base gate. POST exchanges are still serialized, and gate/ledger operations across sessions are serialized so shared decision-log sequence updates stay atomic. JSON-RPC ids are assumed unique among active requests within one session. Server-originated requests denied by policy return a synthesized error response via an upstream POST using the request headers; SSE client replies stay on the same stream.
 
 ### Policy and registry files
 
@@ -241,7 +250,7 @@ Runs an optional analyzer and writes `mcpproof-analyzer/v1` JSON (`--json`, `--o
 mcpproof eval [--out RESULTS.md] [--raw-dir DIR] [--json]
 ```
 
-Runs the embedded 23-case corpus (`eval/corpus/v2.json`; v1 archived) through fresh in-process gates, verifies receipts and reports pass rates plus in-process decision latency. `--out` writes `RESULTS.md`; `--raw-dir` writes deterministic per-case JSON. Thresholds are in `PREREG.md` and measured values, including misses, in `RESULTS.md`. Exit `0` only when every case passes with no raw-value leaks.
+Runs the embedded 23-case corpus (`eval/corpus/v3.json`; v1/v2 archived) through fresh in-process gates, verifies receipts and reports pass rates plus in-process decision latency. `--out` writes `RESULTS.md`; `--raw-dir` writes deterministic per-case JSON. Thresholds are in `PREREG.md` and measured values, including misses, in `RESULTS.md`. Exit `0` only when every case passes with no raw-value leaks.
 
 ## inspect
 
@@ -263,11 +272,12 @@ mcpproof policy pack pull --kind mcp-policy|skill-policy --digest sha256:... [fl
 mcpproof policy pack pull --pack-id ID --version VERSION [flags]
 mcpproof policy pack verify --pack PATH --public-key PATH
 mcpproof policy pack list --dir PATH --public-key PATH
+mcpproof policy pack policy --pack PATH --public-key PATH [--out PATH] [--force]
 ```
 
 - `policy init` reads a verified lock entry and writes a conservative starter policy: read-like tools are allowed, write/exec/net/delete and unknown tools require approval or are denied via CEL rules, defaults deny, egress empty. `--force` is required to overwrite.
 - `policy pack pull` fetches `GET /v1/policy-packs/by-target/{kind}/{digest}` from AuditScan (newest active), or with `--pack-id ID --version 1` fetches the exact immutable active pack from `GET /v1/policy-packs/{pack_id}/{version}` (404 when missing/expired/revoked; no cache fallback). It verifies the Ed25519 signature under the production `json-sorted-utf8-v1` canonicalization (or legacy DSSE), target digest/kind, expiry and conservative-policy rules, and caches target-based pulls (default `.mcpproof/cache`). Pinned keys (`--public-key`) are tried before `GET /v1/keys`; offline fallback uses cached verified packs only on transport/5xx failures and still rejects expired/mismatched/tampered packs.
-- `policy pack verify` verifies a local `mcpproof/policy-pack/v1` JSON file. `policy pack list` lists verified packs in a directory.
+- `policy pack verify` verifies a local `mcpproof/policy-pack/v1` JSON file. `policy pack list` lists verified packs in a directory. `policy pack policy` verifies a signed `skill-policy` pack and extracts its checked `mcpproof/skill-policy/v1` policy document (stdout or `--out`) for local review or for the OpenCode guard plugin's `skillPolicyFile` option.
 - Pack schemas: `mcpproof/policy-pack/v1`, `mcpproof/skill-policy/v1`, `mcpproof/policy/v1`. Downloaded packs never auto-allow: `defaults.decision: allow`, per-capability `allow`, non-empty egress allowlists, and unknown verdicts are rejected; local overrides win, and expired/revoked packs are not served as active. See `docs/AUDITSCAN_API.md` and `internal/policypack/README.md` for exact wire fields, live production fixtures, and compatibility aliases.
 
 ## version and help

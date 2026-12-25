@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -106,6 +107,8 @@ func runPolicyPack(args []string, stdout, stderr io.Writer) int {
 		return runPolicyPackVerify(args[1:], stdout, stderr)
 	case "list":
 		return runPolicyPackList(args[1:], stdout, stderr)
+	case "policy":
+		return runPolicyPackPolicy(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		writePolicyPackUsage(stdout)
 		return exitSuccess
@@ -365,7 +368,7 @@ Flags:
 }
 
 func writePolicyPackUsage(w io.Writer) {
-	fmt.Fprint(w, `usage: mcpproof policy pack <pull|verify|list> [args...]
+	fmt.Fprint(w, `usage: mcpproof policy pack <pull|verify|list|policy> [args...]
 
 Fetch and verify signed, target-bound policy packs (mcpproof/policy-pack/v1).
 
@@ -373,6 +376,7 @@ Subcommands:
   pull    Fetch, verify, and cache a signed pack from the AuditScan API
   verify  Verify a pack file offline with a trusted key
   list    List valid packs in a local pack directory
+  policy  Verify a skill-policy pack and extract its policy document
 
 Run "mcpproof policy pack <subcommand> --help" for details.
 `)
@@ -403,6 +407,98 @@ Flags:
   --force              Overwrite --out if it exists
   -h, --help           Show this help
 `, defaultPackCacheDir)
+}
+
+func runPolicyPackPolicy(args []string, stdout, stderr io.Writer) int {
+	var packPath, publicKey, outPath string
+	var force bool
+	defs := map[string]flagDef{
+		"--pack":       stringFlagTo(&packPath, checkNonEmpty("--pack")),
+		"--public-key": stringFlagTo(&publicKey, checkNonEmpty("--public-key")),
+		"--out":        stringFlagTo(&outPath, checkNonEmpty("--out")),
+		"--force":      boolFlagTo(&force),
+	}
+	parsed, err := parseFlags(args, defs, false)
+	if err != nil {
+		return usageError(stderr, "policy pack policy", err, writePolicyPackPolicyUsage)
+	}
+	if parsed.help {
+		writePolicyPackPolicyUsage(stdout)
+		return exitSuccess
+	}
+	if strings.TrimSpace(packPath) == "" {
+		return usageError(stderr, "policy pack policy", errors.New("--pack is required"), writePolicyPackPolicyUsage)
+	}
+	if strings.TrimSpace(publicKey) == "" {
+		return usageError(stderr, "policy pack policy", errors.New("--public-key is required"), writePolicyPackPolicyUsage)
+	}
+	keys, err := policypack.LoadTrustedKeySet(publicKey)
+	if err != nil {
+		fmt.Fprintf(stderr, "mcpproof: policy pack policy: %v\n", err)
+		return exitFailure
+	}
+	pack, err := readPackFile(packPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "mcpproof: policy pack policy: %v\n", err)
+		return exitFailure
+	}
+	if err := keys.VerifyPack(pack, now()); err != nil {
+		fmt.Fprintf(stderr, "mcpproof: policy pack policy: %v\n", err)
+		return exitFailure
+	}
+	if pack.Kind != policypack.KindSkillPolicy {
+		fmt.Fprintf(stderr, "mcpproof: policy pack policy: pack %s is %s, not skill-policy\n", pack.PackID, pack.Kind)
+		return exitFailure
+	}
+	var doc any
+	if err := json.Unmarshal(pack.Policy, &doc); err != nil {
+		fmt.Fprintf(stderr, "mcpproof: policy pack policy: decode policy: %v\n", err)
+		return exitFailure
+	}
+	raw, err := marshalIndented(doc)
+	if err != nil {
+		fmt.Fprintf(stderr, "mcpproof: policy pack policy: %v\n", err)
+		return exitFailure
+	}
+	if outPath == "" {
+		if _, err := stdout.Write(raw); err != nil {
+			fmt.Fprintf(stderr, "mcpproof: policy pack policy: %v\n", err)
+			return exitFailure
+		}
+		return exitSuccess
+	}
+	if _, err := os.Lstat(outPath); err == nil {
+		if !force {
+			fmt.Fprintf(stderr, "mcpproof: policy pack policy: refusing to overwrite %s (use --force)\n", outPath)
+			return exitFailure
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(stderr, "mcpproof: policy pack policy: %v\n", err)
+		return exitFailure
+	}
+	if err := os.WriteFile(outPath, raw, 0o644); err != nil {
+		fmt.Fprintf(stderr, "mcpproof: policy pack policy: write %s: %v\n", outPath, err)
+		return exitFailure
+	}
+	fmt.Fprintf(stderr, "mcpproof: policy pack policy: wrote verified skill policy from %s to %s\n", pack.PackID, outPath)
+	return exitSuccess
+}
+
+func writePolicyPackPolicyUsage(w io.Writer) {
+	fmt.Fprint(w, `usage: mcpproof policy pack policy --pack FILE --public-key FILE [--out FILE] [--force]
+
+Verify a signed skill-policy pack offline and extract its conservative
+mcpproof/skill-policy/v1 policy document for local review or use with the
+OpenCode guard plugin's skillPolicyFile option. Exits 1 if the pack is
+invalid, expired, not a skill-policy pack, or not signed by the given key.
+
+Flags:
+  --pack FILE         Policy pack JSON file (required)
+  --public-key FILE   Trusted Ed25519 public key file (PEM, base64, or hex; required)
+  --out FILE          Write extracted policy JSON to FILE (default: stdout)
+  --force             Overwrite --out if it exists
+  -h, --help          Show this help
+`)
 }
 
 func writePolicyPackVerifyUsage(w io.Writer) {

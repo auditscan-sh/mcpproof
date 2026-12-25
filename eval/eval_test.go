@@ -66,7 +66,7 @@ func TestRunCorpusV1(t *testing.T) {
 			t.Fatalf("raw output %s invalid/failed: %v", f.Name(), err)
 		}
 	}
-	md := RenderResults(sum, "eval/results/v2/raw")
+	md := RenderResults(sum, "eval/results/v3/raw")
 	for _, want := range []string{"MCPProof evaluation results", "23 / 23", "0.0%", "p50", "## Limits", "Raw outputs"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("RESULTS.md missing %q", want)
@@ -79,7 +79,7 @@ func TestCorpusParses(t *testing.T) {
 		name string
 		raw  []byte
 		ver  string
-	}{{"v1", CorpusV1, "v1"}, {"v2", CorpusV2, "v2"}} {
+	}{{"v1", CorpusV1, "v1"}, {"v2", CorpusV2, "v2"}, {"v3", CorpusV3, "v3"}} {
 		var c corpus
 		if err := json.Unmarshal(tc.raw, &c); err != nil || c.Schema != "mcpproof/eval-corpus/v1" || c.Version != tc.ver {
 			t.Fatalf("%s corpus parse: %v", tc.name, err)

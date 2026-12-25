@@ -2,9 +2,10 @@
 
 An optional, defense-in-depth OpenCode V2 server plugin that keeps secrets
 discovered from the plugin options, the process environment, and `.env` /
-`.env.local` out of tool input, shell environments, and tool results. It is a
-practical guard for common leak paths, not a sandbox or a substitute for
-MCPProof policy checks. For OS-level isolation see
+`.env.local` out of tool input, shell environments, and tool results. It can
+also enforce a conservative `mcpproof/skill-policy/v1` by capability (deny or
+require local approval). It is a practical guard for common leak paths, not a
+sandbox or a substitute for MCPProof policy checks. For OS-level isolation see
 [`internal/sandbox`](../../internal/sandbox/README.md).
 
 The package is plain ESM JavaScript with no build step. All policy logic lives
@@ -102,6 +103,9 @@ during `setup`; restart or reload OpenCode after changing secrets or env.
 | `minSecretLength` | `8` | Minimum length for values discovered from environment variables and dotenv files. |
 | `maxLogEntries` | `200` | Capacity of the in-memory recent-event ring. `0` disables the in-memory ring. |
 | `logFile` | `null` | Optional path for sanitized JSON Lines audit records, appended with mode `0600` (best effort; Windows ignores POSIX modes). |
+| `skillPolicy` | `null` | Inline conservative `mcpproof/skill-policy/v1` object (production `default_decision` or legacy `defaults.decision`). Validated strictly at setup; invalid policies fail closed. |
+| `skillPolicyFile` | `null` | Path to a JSON `mcpproof/skill-policy/v1` policy file, relative to the OpenCode project directory. Extract one from a verified pack with `mcpproof policy pack policy --pack pack.json --public-key auditscan.pub --out skill-policy.json`. |
+| `approvedCapabilities` | `[]` | Explicit local approvals for `require_approval` rules only (for example `["shell_exec", "network_egress"]`). Never overrides a `deny`. |
 
 ## Behavior
 
@@ -200,7 +204,43 @@ Non-plain objects (class instances, `Date`, etc.) inside input or results are
 left untouched. `__proto__` keys from parsed JSON are handled with
 `Object.defineProperty` so cloning cannot pollute prototypes.
 
-### 5. Event log
+### 5. Skill policy enforcement
+
+Optional and independent of the secret-guard `mode`. `skillPolicy` or
+`skillPolicyFile` loads a conservative `mcpproof/skill-policy/v1` document at
+setup. The plugin never verifies pack signatures itself: verify and extract a
+policy with `mcpproof policy pack verify` / `policy pack policy` or generate a
+local one with `mcpproof inspect --policy-out`.
+
+- Accepted shapes: production AuditScan (`default_decision`, `approvals`,
+  `egress`, `name`, `policy_version`, rule `observed`/`requires_approval`/
+  `severity`) and legacy (`defaults.decision`). Only `deny` and
+  `require_approval` are accepted at any level; `allow`, non-empty egress
+  allowlists, forbidden deny flags, unknown capabilities, unknown fields and
+  verdict-style fields are rejected.
+- Tool capabilities are mapped heuristically at `tool.execute.before` and
+  `shell.create.before`: shell tools trigger `shell_exec` plus
+  `package_install`, `process_spawn`, `network_egress`, `filesystem_write` and
+  `env_read` when the command matches those patterns; network tools trigger
+  `network_egress`; write tools trigger `filesystem_write`; sensitive paths
+  (`.env*`, `.ssh`, credential files, keys) trigger
+  `credential_file_access`; non-safe unknown tools trigger `other`. Safe
+  read-only tools without sensitive paths trigger no capability and are not
+  blocked by the policy.
+- `deny` always throws and blocks. `require_approval` throws unless the
+  capability is listed in `approvedCapabilities`; approval only satisfies
+  require_approval, never a deny. Rules requesting `redact` or
+  `require_approval` on content, and I2 secret-egress findings, fail closed in
+  the Go engine; the plugin applies the same conservative deny/approval rules
+  to tool actions before secret scanning.
+- If a configured policy file is missing, unreadable, malformed or
+  non-conservative, the guard fails closed and blocks capability-bearing tool
+  and shell calls with `skill policy unavailable` (no file contents are
+  logged or included). Policy decisions are recorded in the sanitized event
+  log with `policyReason`, `capabilities`, and `approved`/`denied`/
+  `needsApproval` labels only; raw commands and secrets are not logged.
+
+### 6. Event log
 
 The guard keeps the most recent `maxLogEntries` sanitized records in memory
 (`guard.getLog()` returns defensive copies) and optionally appends each record
@@ -229,11 +269,13 @@ const guard = createGuard(
 npm test
 ```
 
-`node --test` runs `test/lib.test.mjs` offline with no install: it covers
+`node --test` runs `test/*.test.mjs` offline with no install: it covers
 secret discovery (explicit, env, dotenv), env stripping and allowlists, shell
 variable references in all three modes, block/redact/observe input handling,
 recursive/cyclic result and error redaction, token patterns, log ring capping,
-log-file permissions and sanitization, and sanitized error messages.
+log-file permissions and sanitization, sanitized error messages, skill-policy
+parsing (production/legacy), capability mapping, deny/approval enforcement,
+file loading and fail-closed behavior.
 
 ## Limitations
 
@@ -258,6 +300,11 @@ log-file permissions and sanitization, and sanitized error messages.
   objects. Only `error.message` is redacted, not arbitrary properties.
 - Audit logging is best effort; on Windows, `0600` file modes are not
   meaningful and rely on directory ACLs. No tamper-evident ledger is provided.
-- The tests do not run inside a live OpenCode process. They target the pure
-  policy module; the thin adapter is checked separately against the published
-  `@opencode/plugin` types and module shape.
+- Skill-policy capability mapping is heuristic and can over-report (for
+  example a URL inside a shell command counts as network_egress) or miss
+  indirect effects such as a shell script that performs network access without
+  naming a network tool. It does not verify Ed25519 pack signatures; verify
+  packs with `mcpproof` before extracting a policy. Only tool and shell hooks
+  are mediated; reads and other non-hooked behavior are outside it.
+- Tests target the pure policy module; no live OpenCode server is used. The
+  thin adapter registers the same three hooks for policy and secret checks.

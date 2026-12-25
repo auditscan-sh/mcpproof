@@ -35,6 +35,12 @@ var CorpusV1 []byte
 //go:embed corpus/v2.json
 var CorpusV2 []byte
 
+// CorpusV3 keeps the same cases as v2 and adds the expected allow/policy.content
+// receipt for an extracted server sampling request; v1 and v2 remain frozen.
+//
+//go:embed corpus/v3.json
+var CorpusV3 []byte
+
 const evalPolicyYAML = `
 schema: mcpproof/policy/v1
 policy_version: 1
@@ -347,15 +353,15 @@ func classifyAction(act gate.Action) (string, int) {
 	return "unexpected", 0
 }
 
-// Run executes the embedded current corpus (v2). CorpusV1 remains archived
-// for its pre-registered hash.
+// Run executes the embedded current corpus (v3). CorpusV1 and CorpusV2 remain
+// archived for their pre-registered hashes.
 func Run() (Summary, error) {
-	rawCorpus := CorpusV2
+	rawCorpus := CorpusV3
 	var c corpus
 	if err := json.Unmarshal(rawCorpus, &c); err != nil {
 		return Summary{}, fmt.Errorf("eval: parse corpus: %w", err)
 	}
-	if c.Schema != "mcpproof/eval-corpus/v1" || c.Version != "v2" {
+	if c.Schema != "mcpproof/eval-corpus/v1" || c.Version != "v3" {
 		return Summary{}, errors.New("eval: unsupported corpus schema or version")
 	}
 	d := sha256.Sum256(rawCorpus)
@@ -564,7 +570,7 @@ func RenderResults(sum Summary, rawDir string) string {
 	fmt.Fprintf(&b, "- Run at: %s UTC\n", time.Now().UTC().Format(time.RFC3339))
 	fmt.Fprintf(&b, "- Environment: %s, %s/%s, %d logical CPUs\n", runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
 	b.WriteString("- Fixture: fresh in-process stdio gate per case, synthetic canary only, fixed clock, synchronous decision log append with fsync\n")
-	b.WriteString("- Reproduce: `go run ./cmd/mcpproof eval --out RESULTS.md --raw-dir eval/results/v2/raw`\n\n")
+	b.WriteString("- Reproduce: `go run ./cmd/mcpproof eval --out RESULTS.md --raw-dir eval/results/v3/raw`\n\n")
 	b.WriteString("## Summary\n\n")
 	b.WriteString("| Metric | Value |\n| --- | --- |\n")
 	fmt.Fprintf(&b, "| Cases passed | %d / %d |\n", sum.Passed, sum.Cases)
