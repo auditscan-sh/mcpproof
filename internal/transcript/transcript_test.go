@@ -4,15 +4,17 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
 func sampleRecord(seq int64, direction, operation string, frame []byte) Record {
 	return Record{
-		Schema: SchemaV1, ReceiptID: "rcpt_" + strings.Repeat("a", 24), Seq: seq,
+		Schema: SchemaV1, ReceiptID: fmt.Sprintf("rcpt_%024x", seq), Seq: seq,
 		SessionID: "sess_1", Direction: direction, Operation: operation, Frame: frame,
 		ClockTS: "2026-12-23T10:00:00Z", Mode: "enforce", WatermarkBefore: "user",
 	}
@@ -185,5 +187,89 @@ func TestStoreTamperWrongKeyAndValidation(t *testing.T) {
 	recs := []Record{sampleRecord(1, "client", "tools/call", []byte("x")), sampleRecord(1, "client", "tools/call", []byte("y"))}
 	if _, err := BySeq(recs); err == nil {
 		t.Fatal("duplicate seq accepted")
+	}
+	sameID := sampleRecord(2, "client", "tools/call", []byte("x"))
+	sameID.ReceiptID = recs[0].ReceiptID
+	if _, err := BySeq([]Record{recs[0], sameID}); err == nil {
+		t.Fatal("duplicate receipt_id accepted by BySeq")
+	}
+}
+
+func TestConcurrentKeyCreationInstallsOneKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nested", KeyFile)
+	const n = 16
+	keys := make([][]byte, n)
+	errs := make([]error, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			keys[i], errs[i] = LoadOrCreateKey(path)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatalf("goroutine %d: %v", i, errs[i])
+		}
+		if len(keys[i]) != 32 || !bytes.Equal(keys[i], keys[0]) {
+			t.Fatalf("goroutine %d got a different key", i)
+		}
+	}
+	onDisk, err := LoadKey(path)
+	if err != nil || !bytes.Equal(onDisk, keys[0]) {
+		t.Fatalf("installed key mismatch: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != KeyFile {
+		t.Fatalf("leftover temp files in key dir: %v", entries)
+	}
+}
+
+func TestReadAllRejectsDuplicateSeqAndReceiptID(t *testing.T) {
+	dir := t.TempDir()
+	key := bytes.Repeat([]byte{5}, 32)
+
+	dupSeqPath := filepath.Join(dir, "dupseq.enc")
+	s, err := Open(dupSeqPath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(sampleRecord(1, "client", "tools/call", []byte(`{"id":1}`))); err != nil {
+		t.Fatal(err)
+	}
+	dupSeq := sampleRecord(1, "client", "tools/call", []byte(`{"id":2}`))
+	dupSeq.ReceiptID = "rcpt_different_0000000001"
+	if err := s.Append(dupSeq); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadAll(dupSeqPath, key); err == nil || !strings.Contains(err.Error(), "duplicate seq") {
+		t.Fatalf("duplicate seq accepted: %v", err)
+	}
+
+	dupIDPath := filepath.Join(dir, "dupid.enc")
+	s2, err := Open(dupIDPath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1 := sampleRecord(1, "client", "tools/call", []byte(`{"id":1}`))
+	r2 := sampleRecord(2, "client", "tools/call", []byte(`{"id":2}`))
+	r2.ReceiptID = r1.ReceiptID
+	if err := s2.Append(r1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.Append(r2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadAll(dupIDPath, key); err == nil || !strings.Contains(err.Error(), "duplicate receipt_id") {
+		t.Fatalf("duplicate receipt_id accepted: %v", err)
 	}
 }

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mcpproof/skill-policy/v1",
+  "title": "MCPProof skill capability policy v1",
+  "description": "Conservative capability policy carried in a skill-policy pack. Decisions are deny, require_approval, or allow; there is no binary malicious/safe verdict.",
+  "type": "object",
+  "required": ["schema", "defaults", "capabilities"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "mcpproof/skill-policy/v1" },
+    "defaults": {
+      "type": "object",
+      "required": ["decision"],
+      "additionalProperties": false,
+      "properties": {
+        "decision": { "enum": ["deny", "require_approval"] }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["decision"],
+        "additionalProperties": false,
+        "properties": {
+          "decision": { "enum": ["deny", "require_approval", "allow"] },
+          "reason": { "type": "string" }
+        }
+      }
+    }
+  }
+}

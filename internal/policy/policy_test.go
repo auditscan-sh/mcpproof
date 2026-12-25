@@ -454,3 +454,233 @@ func TestIsPrivateHost(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRejectsUnknownFieldsAndAcceptsJSON(t *testing.T) {
+	badYAML := []string{
+		validPolicyYAML + "\nunknown_top: true\n",
+		strings.Replace(validPolicyYAML, "  decision: deny\n", "  decision: deny\n  extra_knob: true\n", 1),
+		strings.Replace(validPolicyYAML, "    privileged: false\n", "    privileged: false\n    typo_field: true\n", 1),
+		strings.Replace(validPolicyYAML, "  scope: call\n", "  scope: call\n  weird_field: true\n", 1),
+	}
+	for i, doc := range badYAML {
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("unknown field case %d accepted", i)
+		}
+	}
+	validJSON := `{"schema":"mcpproof/policy/v1","policy_version":1,"name":"json-policy",` +
+		`"defaults":{"decision":"deny","on_error":"deny","on_ledger_failure":"deny"},` +
+		`"egress":{"allow_hosts":["api.example.com"],"deny_private_ranges":true,"deny_link_previews":true,"deny_shell_redirects":true},` +
+		`"secrets":{"registry_id":"reg","registry_digest":"auto","value_ref_mode":"opaque_id"},` +
+		`"tools":{"echo":{"effect":"read","privileged":false,"require_approval_when_untrusted":false}},` +
+		`"approvals":{"scope":"call","default_ttl_seconds":60,"require_local_method":"tty:local-user"},` +
+		`"redaction":{"enabled":true}}`
+	p, err := Parse([]byte(validJSON))
+	if err != nil {
+		t.Fatalf("valid JSON policy rejected: %v", err)
+	}
+	if p.Name != "json-policy" || len(p.Tools) != 1 || p.Redaction == nil || !p.Redaction.Enabled {
+		t.Fatalf("unexpected JSON policy: %+v", p)
+	}
+	if _, err := Parse([]byte(strings.Replace(validJSON, `"name":"json-policy"`, `"name":"json-policy","unknown":1`, 1))); err == nil {
+		t.Fatal("JSON policy with unknown field accepted")
+	}
+}
+
+func TestEvaluateSecretEgressOrderingAndNoBypass(t *testing.T) {
+	p := testPolicy(t)
+	allowedEgress := facts.EgressExtraction{Host: "api.example.com", Scheme: "https", SourceField: "arguments.text", Kind: "url"}
+	evilEgress := facts.EgressExtraction{Host: "evil.test", Scheme: "https", SourceField: "arguments.text", Kind: "url"}
+	withSecret := func(f *facts.Facts) {
+		f.SensitivityRefs = []string{"vref_0123456789ab"}
+	}
+	// Secret plus egress outside the allowlist must still deny I4.
+	f := baseFacts(t, p)
+	withSecret(&f)
+	f.EgressExtractions = []facts.EgressExtraction{allowedEgress, evilEgress}
+	if out := Evaluate(p, f); out.Decision != "deny" || out.MatchedRules[0] != "I4.egress_allowlist" {
+		t.Fatalf("secret+evil host must deny I4: %+v", out)
+	}
+	// Secret plus a tool outside the table must deny by default.
+	f = baseFacts(t, p)
+	withSecret(&f)
+	f.ToolName = strPtr("unknown_tool")
+	f.EgressExtractions = []facts.EgressExtraction{allowedEgress}
+	if out := Evaluate(p, f); out.Decision != "deny" || out.MatchedRules[0] != "policy.default" {
+		t.Fatalf("secret+default-deny tool must deny default: %+v", out)
+	}
+	// Secret plus privileged untrusted (I3) fails closed as deny I2.
+	f = baseFacts(t, p)
+	withSecret(&f)
+	f.ToolName = strPtr("write_note")
+	f.Trust = facts.TrustToolOutput
+	f.EgressExtractions = []facts.EgressExtraction{allowedEgress}
+	if out := Evaluate(p, f); out.Decision != "deny" || out.MatchedRules[0] != "I2.secret_egress" {
+		t.Fatalf("secret+I3 must fail closed deny I2: %+v", out)
+	}
+	// A prior I2 declassification does not bypass I4, default-deny, or I3.
+	validI2 := facts.Approval{
+		ApprovalID: "apr_i2", Scope: "value", Subject: "vref_0123456789ab", Method: "tty:local-user",
+		ApprovedAt: "2026-12-23T09:00:00Z", ExpiresAt: "2026-12-23T11:00:00Z", DeclassifiedRule: "I2.secret_egress",
+	}
+	declassify := func(f *facts.Facts) {
+		f.ApprovalState.PriorApprovals = []facts.Approval{validI2}
+	}
+	f = baseFacts(t, p)
+	withSecret(&f)
+	declassify(&f)
+	f.EgressExtractions = []facts.EgressExtraction{evilEgress}
+	if out := Evaluate(p, f); out.Decision != "deny" || out.MatchedRules[0] != "I4.egress_allowlist" {
+		t.Fatalf("declassification must not bypass I4: %+v", out)
+	}
+	f = baseFacts(t, p)
+	withSecret(&f)
+	declassify(&f)
+	f.ToolName = strPtr("unknown_tool")
+	f.EgressExtractions = []facts.EgressExtraction{allowedEgress}
+	if out := Evaluate(p, f); out.Decision != "deny" || out.MatchedRules[0] != "policy.default" {
+		t.Fatalf("declassification must not bypass default deny: %+v", out)
+	}
+	f = baseFacts(t, p)
+	withSecret(&f)
+	declassify(&f)
+	f.ToolName = strPtr("write_note")
+	f.Trust = facts.TrustToolOutput
+	f.EgressExtractions = []facts.EgressExtraction{allowedEgress}
+	if out := Evaluate(p, f); out.Decision != "require_approval" || out.MatchedRules[0] != "I3.untrusted_privileged" {
+		t.Fatalf("declassification must not bypass I3: %+v", out)
+	}
+	// Declassification only applies when the rest of the policy allows.
+	f = baseFacts(t, p)
+	withSecret(&f)
+	declassify(&f)
+	f.EgressExtractions = []facts.EgressExtraction{allowedEgress}
+	if out := Evaluate(p, f); out.Decision != "allow" || out.MatchedRules[0] != "policy.tool" {
+		t.Fatalf("valid declassification on otherwise-allowed call must allow: %+v", out)
+	}
+	// Only an otherwise-allowed I2 denial is declassifiable.
+	f = baseFacts(t, p)
+	withSecret(&f)
+	f.EgressExtractions = []facts.EgressExtraction{allowedEgress}
+	if out := Evaluate(p, f); out.Decision != "deny" || out.MatchedRules[0] != "I2.secret_egress" || !out.Declassifiable {
+		t.Fatalf("otherwise-allowed I2 deny must be declassifiable: %+v", out)
+	}
+	f = baseFacts(t, p)
+	withSecret(&f)
+	f.ToolName = strPtr("write_note")
+	f.Trust = facts.TrustToolOutput
+	f.EgressExtractions = []facts.EgressExtraction{allowedEgress}
+	if out := Evaluate(p, f); out.Decision != "deny" || out.MatchedRules[0] != "I2.secret_egress" || out.Declassifiable {
+		t.Fatalf("I3+secret I2 deny must not be declassifiable: %+v", out)
+	}
+	f = baseFacts(t, p)
+	withSecret(&f)
+	f.EgressExtractions = []facts.EgressExtraction{evilEgress}
+	if out := Evaluate(p, f); out.Decision != "deny" || out.MatchedRules[0] != "I4.egress_allowlist" || out.Declassifiable {
+		t.Fatalf("I4 deny must not be declassifiable: %+v", out)
+	}
+}
+
+func TestEvaluateRulesAndRedactionWithSecretEgress(t *testing.T) {
+	baseRule := "\nrules:\n"
+	// Rule deny wins over I2.
+	pDeny := policyWith(t, baseRule+"  - id: deny.echo\n    when: 'facts.tool_name == \"echo\"'\n    decision: deny\n    reason: blocked\n")
+	f := redactionFacts(t, pDeny)
+	f.ToolName = strPtr("echo")
+	if out := Evaluate(pDeny, f); out.Decision != "deny" || out.MatchedRules[0] != "deny.echo" {
+		t.Fatalf("rule deny must win over I2: %+v", out)
+	}
+	// Rule allow does not bypass I2 without redaction.
+	pAllow := policyWith(t, baseRule+"  - id: allow.echo\n    when: 'facts.tool_name == \"echo\"'\n    decision: allow\n    reason: ok\n")
+	f = redactionFacts(t, pAllow)
+	f.ToolName = strPtr("echo")
+	if out := Evaluate(pAllow, f); out.Decision != "deny" || out.MatchedRules[0] != "I2.secret_egress" {
+		t.Fatalf("rule allow must not bypass I2 deny: %+v", out)
+	}
+	// Rule require_approval with secret egress stays require_approval (not declassifiable as allow).
+	pReq := policyWith(t, baseRule+"  - id: req.echo\n    when: 'facts.tool_name == \"echo\"'\n    decision: require_approval\n    reason: needs approval\n")
+	f = redactionFacts(t, pReq)
+	f.ToolName = strPtr("echo")
+	if out := Evaluate(pReq, f); out.Decision != "require_approval" || out.MatchedRules[0] != "req.echo" {
+		t.Fatalf("rule require_approval should be returned: %+v", out)
+	}
+	// Redaction enabled: evil host still I4; rule deny still rule deny; otherwise redact.
+	pRedact := policyWith(t, "\nredaction:\n  enabled: true\n"+baseRule+"  - id: deny.echo\n    when: 'facts.tool_name == \"echo\" && facts.sensitivity_refs.size() == 0'\n    decision: deny\n    reason: no secret\n")
+	f = redactionFacts(t, pRedact)
+	if out := Evaluate(pRedact, f); out.Decision != "redact" || out.MatchedRules[0] != "I2.secret_egress" {
+		t.Fatalf("expected redact on otherwise allowed secret egress: %+v", out)
+	}
+	f = redactionFacts(t, pRedact)
+	f.EgressExtractions = append(f.EgressExtractions, facts.EgressExtraction{Host: "evil.test", Scheme: "https", SourceField: "arguments.other", Kind: "url"})
+	if out := Evaluate(pRedact, f); out.Decision != "deny" || out.MatchedRules[0] != "I4.egress_allowlist" {
+		t.Fatalf("I4 must win with secret and redaction: %+v", out)
+	}
+}
+
+func TestHasValidApprovalScopeAndSubjectRules(t *testing.T) {
+	p := testPolicy(t)
+	f := baseFacts(t, p)
+	f.CallDigest = "sha256:" + strings.Repeat("1", 64)
+	f.SessionID = "sess_abc"
+	approval := func(scope, subject string) facts.Approval {
+		return facts.Approval{
+			ApprovalID: "apr_scope", Scope: scope, Subject: subject, Method: "tty:local-user",
+			ApprovedAt: "2026-12-23T09:00:00Z", ExpiresAt: "2026-12-23T11:00:00Z",
+			DeclassifiedRule: "I2.secret_egress",
+		}
+	}
+	if hasValidApproval(p, f, "I2.secret_egress", []string{"vref_first", "vref_second"}) {
+		t.Fatal("no approvals should not validate")
+	}
+	f.ApprovalState.PriorApprovals = []facts.Approval{approval("unknown", f.CallDigest)}
+	if hasValidApproval(p, f, "I2.secret_egress", nil) {
+		t.Fatal("unknown scope must not match")
+	}
+	// Call scope requires non-empty call digest context and exact subject.
+	f.ApprovalState.PriorApprovals = []facts.Approval{approval("call", f.CallDigest)}
+	if !hasValidApproval(p, f, "I2.secret_egress", nil) {
+		t.Fatal("matching call scope should validate")
+	}
+	noCall := f
+	noCall.CallDigest = ""
+	if hasValidApproval(p, noCall, "I2.secret_egress", nil) {
+		t.Fatal("call approval matched without call digest")
+	}
+	emptySubject := f
+	emptySubject.ApprovalState.PriorApprovals = []facts.Approval{approval("call", "")}
+	if hasValidApproval(p, emptySubject, "I2.secret_egress", nil) {
+		t.Fatal("call approval matched with empty subject")
+	}
+	// Session scope requires non-empty session context and exact subject.
+	f.ApprovalState.PriorApprovals = []facts.Approval{approval("session", f.SessionID)}
+	if !hasValidApproval(p, f, "I2.secret_egress", nil) {
+		t.Fatal("matching session scope should validate")
+	}
+	noSession := f
+	noSession.SessionID = ""
+	if hasValidApproval(p, noSession, "I2.secret_egress", nil) {
+		t.Fatal("session approval matched without session id")
+	}
+	emptySession := f
+	emptySession.ApprovalState.PriorApprovals = []facts.Approval{approval("session", "")}
+	if hasValidApproval(p, emptySession, "I2.secret_egress", nil) {
+		t.Fatal("session approval matched with empty subject")
+	}
+	// Value scope matches only the first sensitivity ref, never any ref or tool name.
+	refs := []string{"vref_first", "vref_second"}
+	f.ApprovalState.PriorApprovals = []facts.Approval{approval("value", "vref_first")}
+	if !hasValidApproval(p, f, "I2.secret_egress", refs) {
+		t.Fatal("value approval for first ref should validate")
+	}
+	f.ApprovalState.PriorApprovals = []facts.Approval{approval("value", "vref_second")}
+	if hasValidApproval(p, f, "I2.secret_egress", refs) {
+		t.Fatal("value approval matched second ref")
+	}
+	// With no refs, value scope falls back to the tool name.
+	f.ApprovalState.PriorApprovals = []facts.Approval{approval("value", "read_note")}
+	if !hasValidApproval(p, f, "I2.secret_egress", nil) {
+		t.Fatal("value approval tool fallback should validate")
+	}
+	if hasValidApproval(p, f, "I2.secret_egress", []string{"vref_first"}) {
+		t.Fatal("tool name must not match when a sensitivity ref exists")
+	}
+}

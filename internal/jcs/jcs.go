@@ -66,14 +66,28 @@ func CanonicalizeJSON(raw []byte) ([]byte, error) {
 // set produced by decoding into any with UseNumber. Anything else is rejected
 // rather than guessed at, and non-finite numbers are errors.
 func Canonicalize(v any) ([]byte, error) {
+	return canonicalize(v, false)
+}
+
+// CanonicalizeExactIntegers is like Canonicalize except that json.Number
+// values that are integer literals within the int64 range are emitted as their
+// exact decimal digits instead of being rounded through float64. This is for
+// hash preimages whose integer fields (for example receipt sequence numbers)
+// must stay distinguishable above 2^53. Non-integer and out-of-range numbers
+// follow the RFC 8785 float64 rules.
+func CanonicalizeExactIntegers(v any) ([]byte, error) {
+	return canonicalize(v, true)
+}
+
+func canonicalize(v any, exactInts bool) ([]byte, error) {
 	var buf bytes.Buffer
-	if err := encodeValue(&buf, v); err != nil {
+	if err := encodeValue(&buf, v, exactInts); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
 }
 
-func encodeValue(buf *bytes.Buffer, v any) error {
+func encodeValue(buf *bytes.Buffer, v any, exactInts bool) error {
 	switch x := v.(type) {
 	case nil:
 		buf.WriteString("null")
@@ -86,6 +100,12 @@ func encodeValue(buf *bytes.Buffer, v any) error {
 	case string:
 		encodeString(buf, x)
 	case json.Number:
+		if exactInts {
+			if i, ok := exactIntLiteral(string(x)); ok {
+				buf.WriteString(strconv.FormatInt(i, 10))
+				return nil
+			}
+		}
 		f, err := parseNumber(string(x))
 		if err != nil {
 			return err
@@ -102,7 +122,7 @@ func encodeValue(buf *bytes.Buffer, v any) error {
 			if i > 0 {
 				buf.WriteByte(',')
 			}
-			if err := encodeValue(buf, elem); err != nil {
+			if err := encodeValue(buf, elem, exactInts); err != nil {
 				return err
 			}
 		}
@@ -116,7 +136,7 @@ func encodeValue(buf *bytes.Buffer, v any) error {
 			}
 			encodeString(buf, k)
 			buf.WriteByte(':')
-			if err := encodeValue(buf, x[k]); err != nil {
+			if err := encodeValue(buf, x[k], exactInts); err != nil {
 				return err
 			}
 		}
@@ -125,6 +145,22 @@ func encodeValue(buf *bytes.Buffer, v any) error {
 		return fmt.Errorf("jcs: unsupported type %T", v)
 	}
 	return nil
+}
+
+// exactIntLiteral reports whether s is a valid JSON integer literal (no
+// fraction or exponent) that fits in int64, returning its exact value.
+func exactIntLiteral(s string) (int64, bool) {
+	if !isJSONNumber(s) {
+		return 0, false
+	}
+	if strings.ContainsAny(s, ".eE") {
+		return 0, false
+	}
+	i, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return i, true
 }
 
 // sortedKeysUTF16 orders keys by UTF-16 code units as RFC 8785 requires. Go's

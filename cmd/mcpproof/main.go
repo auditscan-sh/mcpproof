@@ -59,6 +59,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runAnalyze(args[1:], stdout, stderr)
 	case "eval":
 		return runEval(args[1:], stdout, stderr)
+	case "inspect":
+		return runInspect(args[1:], stdout, stderr)
+	case "policy":
+		return runPolicy(args[1:], stdout, stderr)
 	case "version":
 		return runVersion(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
@@ -150,6 +154,10 @@ func runHelp(args []string, stdout, stderr io.Writer) int {
 		writeAnalyzeUsage(stdout)
 	case "eval":
 		writeEvalUsage(stdout)
+	case "inspect":
+		writeInspectUsage(stdout)
+	case "policy":
+		writePolicyUsage(stdout)
 	case "version":
 		writeVersionUsage(stdout)
 	case "help":
@@ -277,6 +285,60 @@ parse:
 			opts.upstreamURL, opts.gateFlag = v, true
 		case arg == "--http-allow-remote":
 			opts.httpAllowRemote, opts.gateFlag = true, true
+		case arg == "--sandbox" || strings.HasPrefix(arg, "--sandbox="):
+			v, ok := value("--sandbox")
+			if !ok {
+				return exitUsage
+			}
+			opts.sandboxBackend, opts.gateFlag = v, true
+		case arg == "--sandbox-image" || strings.HasPrefix(arg, "--sandbox-image="):
+			v, ok := value("--sandbox-image")
+			if !ok {
+				return exitUsage
+			}
+			opts.sandboxImage, opts.gateFlag = v, true
+		case arg == "--sandbox-network" || strings.HasPrefix(arg, "--sandbox-network="):
+			v, ok := value("--sandbox-network")
+			if !ok {
+				return exitUsage
+			}
+			opts.sandboxNetwork, opts.gateFlag = v, true
+		case arg == "--sandbox-mount" || strings.HasPrefix(arg, "--sandbox-mount="):
+			v, ok := value("--sandbox-mount")
+			if !ok {
+				return exitUsage
+			}
+			opts.sandboxMounts, opts.gateFlag = append(opts.sandboxMounts, v), true
+		case arg == "--sandbox-env" || strings.HasPrefix(arg, "--sandbox-env="):
+			v, ok := value("--sandbox-env")
+			if !ok {
+				return exitUsage
+			}
+			opts.sandboxEnv, opts.gateFlag = append(opts.sandboxEnv, v), true
+		case arg == "--sandbox-memory" || strings.HasPrefix(arg, "--sandbox-memory="):
+			v, ok := value("--sandbox-memory")
+			if !ok {
+				return exitUsage
+			}
+			opts.sandboxMemory, opts.gateFlag = v, true
+		case arg == "--sandbox-cpus" || strings.HasPrefix(arg, "--sandbox-cpus="):
+			v, ok := value("--sandbox-cpus")
+			if !ok {
+				return exitUsage
+			}
+			opts.sandboxCPUs, opts.gateFlag = v, true
+		case arg == "--sandbox-pids" || strings.HasPrefix(arg, "--sandbox-pids="):
+			v, ok := value("--sandbox-pids")
+			if !ok {
+				return exitUsage
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				fmt.Fprintf(stderr, "mcpproof: wrap: invalid --sandbox-pids %q\n", v)
+				writeWrapUsage(stderr)
+				return exitUsage
+			}
+			opts.sandboxPids, opts.gateFlag = n, true
 		default:
 			fmt.Fprintf(stderr, "mcpproof: wrap: unknown flag %q\n", arg)
 			writeWrapUsage(stderr)
@@ -284,8 +346,15 @@ parse:
 		}
 	}
 
+	sandboxRequested := opts.sandboxBackend != "" || opts.sandboxImage != "" || opts.sandboxNetwork != "" ||
+		len(opts.sandboxMounts) > 0 || len(opts.sandboxEnv) > 0 || opts.sandboxMemory != "" || opts.sandboxCPUs != "" || opts.sandboxPids > 0
 	httpMode := opts.httpListen != "" || opts.upstreamURL != "" || opts.httpAllowRemote
 	if httpMode {
+		if sandboxRequested {
+			fmt.Fprintln(stderr, "mcpproof: wrap: sandbox flags apply only to stdio servers")
+			writeWrapUsage(stderr)
+			return exitUsage
+		}
 		if strings.TrimSpace(opts.policyPath) == "" {
 			fmt.Fprintln(stderr, "mcpproof: wrap: --policy is required for HTTP mode")
 			writeWrapUsage(stderr)
@@ -376,6 +445,8 @@ Commands:
   replay          Recompute decisions from recorded facts
   analyze         Run an optional advisory analyzer over a server artifact
   eval            Run the executable evaluation corpus
+  inspect         Scan a skill or MCP directory statically for capabilities
+  policy          Generate starter policies and manage signed policy packs
   version         Print version information
   help            Show help for a command
 
@@ -409,12 +480,25 @@ Flags:
                           (e.g. 127.0.0.1:8765; loopback required by default)
   --upstream URL          Streamable HTTP mode: upstream MCP endpoint URL
   --http-allow-remote     Permit binding a non-loopback HTTP listen address
+  --sandbox BACKEND       Run the stdio server in a container: docker, podman,
+                          or none (opt-in isolation; default off)
+  --sandbox-image IMAGE   Container image for --sandbox (required for docker/podman)
+  --sandbox-mount SRC=DST[:ro]
+                          Repeatable bind mount (target :ro is read-only)
+  --sandbox-env NAME      Repeatable env var name passed to the container
+                          (value is inherited, never placed on argv)
+  --sandbox-network MODE  Container network mode (default "none")
+  --sandbox-memory SIZE   Optional container memory limit (e.g. 512m)
+  --sandbox-cpus N        Optional container CPU limit (e.g. 1.0)
+  --sandbox-pids N        Optional container pids limit
   --observe               Evaluate and record without blocking
   -h, --help              Show this help
 
 HTTP mode: use --http-listen and --upstream instead of a server command. The
 local /mcp endpoint relays JSON and SSE responses through the same gate,
 receipts, and ledger as stdio mode. JSON-RPC batches are rejected.
+Sandbox mode wraps a stdio server command in docker/podman and is optional;
+it does not pull or pin images and is not a substitute for policy.
 
 `, wire.DefaultMaxMessageBytes)
 }

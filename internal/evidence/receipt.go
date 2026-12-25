@@ -1,6 +1,7 @@
 package evidence
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -9,7 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"time"
 
 	"github.com/auditscan-sh/mcpproof/internal/facts"
 	"github.com/auditscan-sh/mcpproof/internal/jcs"
@@ -78,18 +81,24 @@ type Receipt struct {
 
 // CanonicalPayload returns RFC 8785 canonical JSON of the receipt with hash and
 // signatures omitted. The hash and signature cover exactly these bytes.
+//
+// Numbers are decoded as json.Number and integer fields are canonicalized
+// without a float64 round trip so that sequences above 2^53 keep distinct
+// payloads and hashes.
 func (r *Receipt) CanonicalPayload() ([]byte, error) {
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return nil, err
 	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
 	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
+	if err := dec.Decode(&m); err != nil {
 		return nil, err
 	}
 	delete(m, "hash")
 	delete(m, "signatures")
-	return jcs.Canonicalize(m)
+	return jcs.CanonicalizeExactIntegers(m)
 }
 
 // HashPayload returns the "sha256:<hex>" digest of canonical payload bytes.
@@ -161,6 +170,9 @@ func (r *Receipt) Verify(pub ed25519.PublicKey) error {
 	if r.Seq < 0 || r.Timestamp == "" || r.EventHash == "" {
 		return errors.New("evidence: invalid receipt sequence or timestamp")
 	}
+	if _, err := time.Parse(time.RFC3339, r.Timestamp); err != nil {
+		return errors.New("evidence: invalid receipt timestamp (want RFC 3339)")
+	}
 	if len(r.Limitations) == 0 {
 		return errors.New("evidence: receipt has no limitations")
 	}
@@ -200,21 +212,38 @@ func (r *Receipt) Verify(pub ed25519.PublicKey) error {
 	return nil
 }
 
+func decodeStrict(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON value")
+		}
+		return fmt.Errorf("trailing data: %w", err)
+	}
+	return nil
+}
+
 // ParseReceipt accepts either a standalone receipt JSON object or a decision
-// log line of the form {"receipt": {...}, "facts": {...}}.
+// log line of the form {"receipt": {...}, "facts": {...}}. Unknown top-level
+// fields (and unknown fields in nested receipt objects) are rejected, as is
+// trailing data after the JSON value.
 func ParseReceipt(data []byte) (*Receipt, error) {
 	var wrapper struct {
-		Receipt *Receipt `json:"receipt"`
-		Schema  string   `json:"schema"`
+		Receipt *Receipt        `json:"receipt"`
+		Schema  string          `json:"schema"`
+		Facts   json.RawMessage `json:"facts"`
 	}
-	if err := json.Unmarshal(data, &wrapper); err != nil {
-		return nil, fmt.Errorf("evidence: decode receipt: %w", err)
-	}
-	if wrapper.Receipt != nil && strings.HasPrefix(wrapper.Receipt.Schema, "mcpproof/receipt/") {
+	wrapperErr := decodeStrict(data, &wrapper)
+	if wrapperErr == nil && wrapper.Receipt != nil && strings.HasPrefix(wrapper.Receipt.Schema, "mcpproof/receipt/") {
 		return wrapper.Receipt, nil
 	}
 	var r Receipt
-	if err := json.Unmarshal(data, &r); err != nil {
+	if err := decodeStrict(data, &r); err != nil {
 		return nil, fmt.Errorf("evidence: decode receipt: %w", err)
 	}
 	if r.Schema == "" {

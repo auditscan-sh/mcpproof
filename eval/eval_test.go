@@ -66,7 +66,7 @@ func TestRunCorpusV1(t *testing.T) {
 			t.Fatalf("raw output %s invalid/failed: %v", f.Name(), err)
 		}
 	}
-	md := RenderResults(sum, "eval/results/v1/raw")
+	md := RenderResults(sum, "eval/results/v2/raw")
 	for _, want := range []string{"MCPProof evaluation results", "23 / 23", "0.0%", "p50", "## Limits", "Raw outputs"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("RESULTS.md missing %q", want)
@@ -75,15 +75,24 @@ func TestRunCorpusV1(t *testing.T) {
 }
 
 func TestCorpusParses(t *testing.T) {
-	var c corpus
-	if err := json.Unmarshal(CorpusV1, &c); err != nil || c.Schema != "mcpproof/eval-corpus/v1" {
-		t.Fatalf("corpus parse: %v", err)
-	}
-	id := map[string]bool{}
-	for _, tc := range c.Cases {
-		if tc.ID == "" || tc.Category == "" || id[tc.ID] {
-			t.Fatalf("bad case identity: %+v", tc)
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		ver  string
+	}{{"v1", CorpusV1, "v1"}, {"v2", CorpusV2, "v2"}} {
+		var c corpus
+		if err := json.Unmarshal(tc.raw, &c); err != nil || c.Schema != "mcpproof/eval-corpus/v1" || c.Version != tc.ver {
+			t.Fatalf("%s corpus parse: %v", tc.name, err)
 		}
-		id[tc.ID] = true
+		id := map[string]bool{}
+		for _, cs := range c.Cases {
+			if cs.ID == "" || cs.Category == "" || id[cs.ID] {
+				t.Fatalf("%s bad case identity: %+v", tc.name, cs)
+			}
+			id[cs.ID] = true
+		}
+		if len(c.Cases) != 23 {
+			t.Fatalf("%s corpus cases = %d", tc.name, len(c.Cases))
+		}
 	}
 }

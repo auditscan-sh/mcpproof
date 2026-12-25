@@ -94,6 +94,121 @@ func approvalSubjectMatches(prior priorApproval, f facts.Facts) error {
 	return nil
 }
 
+func approvalEventSubject(prior priorApproval) string {
+	switch prior.ref.Scope {
+	case "call":
+		return prior.callDigest
+	case "session":
+		return prior.sessionID
+	case "value":
+		return prior.valueSubject
+	default:
+		return ""
+	}
+}
+
+// approvalSubjectRelevant reports whether the policy evaluator could match
+// this approval fact's subject against the current decision. Approvals stored
+// for other calls/sessions/values are carried in facts but ignored by policy,
+// so their subject is allowed not to match the current decision.
+func approvalSubjectRelevant(a facts.Approval, f facts.Facts) bool {
+	if a.Subject == "" {
+		return false
+	}
+	switch a.Scope {
+	case "call":
+		return a.Subject == f.CallDigest
+	case "session":
+		return a.Subject == f.SessionID
+	case "value":
+		for _, ref := range f.SensitivityRefs {
+			if ref == a.Subject {
+				return true
+			}
+		}
+		return len(f.SensitivityRefs) == 0 && f.ToolName != nil && *f.ToolName == a.Subject
+	default:
+		return true
+	}
+}
+
+// validatePriorApprovals ensures every approval fact visible to a decision is
+// backed by an earlier approve or declassify event in the verified ledger and
+// that the fact agrees with that event. Any prior approval whose subject is
+// applicable to this decision must also satisfy approvalSubjectMatches.
+func validatePriorApprovals(approvals map[string]priorApproval, f facts.Facts) error {
+	for _, a := range f.ApprovalState.PriorApprovals {
+		prior, ok := approvals[a.ApprovalID]
+		if !ok {
+			return fmt.Errorf("prior approval %q has no earlier approval event in ledger", a.ApprovalID)
+		}
+		if a.Scope != prior.ref.Scope || a.Method != prior.ref.Method || a.ApprovedAt != prior.ref.ApprovedAt ||
+			a.ExpiresAt != prior.ref.ExpiresAt || a.DeclassifiedRule != prior.ref.DeclassifiedRule {
+			return fmt.Errorf("prior approval %q does not match its earlier approval event", a.ApprovalID)
+		}
+		if want := approvalEventSubject(prior); want == "" || a.Subject != want {
+			return fmt.Errorf("prior approval %q subject does not match its earlier approval event", a.ApprovalID)
+		}
+		if err := approvalSubjectMatches(prior, f); err != nil && approvalSubjectRelevant(a, f) {
+			return fmt.Errorf("prior approval %q: %v", a.ApprovalID, err)
+		}
+	}
+	return nil
+}
+
+// validateReceiptMatchesFacts cross-checks fields that the gate copies from
+// decision facts into the signed receipt. A mismatch means the receipt does not
+// describe the facts it claims to bind.
+func validateReceiptMatchesFacts(r evidence.Receipt, f facts.Facts) error {
+	if r.PolicyDigest != f.PolicyDigest || r.RegistryDigest != f.RegistryDigest {
+		return errors.New("policy or registry digest does not match recorded facts")
+	}
+	if r.LockDigest != f.LockDigest {
+		return errors.New("receipt lock_digest does not match recorded facts")
+	}
+	if r.ManifestDigest != f.ManifestDigest {
+		return errors.New("receipt manifest_digest does not match recorded facts")
+	}
+	if r.Mode != f.Mode {
+		return errors.New("receipt mode does not match recorded facts mode")
+	}
+	if r.Timestamp != f.ClockTS {
+		return errors.New("receipt timestamp does not match facts clock_ts")
+	}
+	if r.LabelsSummary.Trust != f.Trust {
+		return errors.New("receipt labels_summary.trust does not match facts trust")
+	}
+	if !slices.Equal(r.ValueRefs, f.SensitivityRefs) {
+		return errors.New("receipt value_refs do not match facts sensitivity_refs")
+	}
+	if !slices.Equal(r.EgressExtractions, f.EgressExtractions) {
+		return errors.New("receipt egress_extractions do not match facts egress_extractions")
+	}
+	if ref := r.ApprovalRef; ref != nil {
+		for _, a := range f.ApprovalState.PriorApprovals {
+			if a.ApprovalID != ref.ApprovalID {
+				continue
+			}
+			if a.Scope != ref.Scope || a.Method != ref.Method || a.ApprovedAt != ref.ApprovedAt ||
+				a.ExpiresAt != ref.ExpiresAt || a.DeclassifiedRule != ref.DeclassifiedRule {
+				return fmt.Errorf("receipt approval_ref for %q does not match facts prior approval", ref.ApprovalID)
+			}
+		}
+	}
+	return nil
+}
+
+// approvalRefMatchesPrior reports whether a receipt's approval_ref is the same
+// approval as an earlier approve/declassify ledger event.
+func approvalRefMatchesPrior(ref evidence.ApprovalRef, prior priorApproval) bool {
+	return prior.ref.ApprovalID == ref.ApprovalID &&
+		prior.ref.Scope == ref.Scope &&
+		prior.ref.Method == ref.Method &&
+		prior.ref.ApprovedAt == ref.ApprovedAt &&
+		prior.ref.ExpiresAt == ref.ExpiresAt &&
+		prior.ref.DeclassifiedRule == ref.DeclassifiedRule
+}
+
 // Replay first verifies receipt signatures and chain order, then recomputes
 // each decision from its recorded facts. Approval events (approve, declassify)
 // are counted as events and become available to later decisions only.
@@ -124,6 +239,10 @@ func Replay(opts Options) (Summary, error) {
 				r.RegistryDigest != opts.RegistryDigest || f.RegistryDigest != opts.RegistryDigest {
 				res.Status = StatusUnverifiable
 				res.Reason = "approval event policy or registry digest does not match recorded facts"
+				sum.Unverifiable++
+			} else if err := validateReceiptMatchesFacts(r, f); err != nil {
+				res.Status = StatusUnverifiable
+				res.Reason = err.Error()
 				sum.Unverifiable++
 			} else if err := recordApproval(opts.Policy, approvals, r, f); err != nil {
 				res.Status = StatusUnverifiable
@@ -164,6 +283,20 @@ func Replay(opts Options) (Summary, error) {
 			r.RegistryDigest != opts.RegistryDigest || f.RegistryDigest != opts.RegistryDigest {
 			res.Status = StatusUnverifiable
 			res.Reason = "policy or registry digest does not match recorded facts"
+			sum.Unverifiable++
+			sum.Results = append(sum.Results, res)
+			continue
+		}
+		if err := validateReceiptMatchesFacts(r, f); err != nil {
+			res.Status = StatusUnverifiable
+			res.Reason = err.Error()
+			sum.Unverifiable++
+			sum.Results = append(sum.Results, res)
+			continue
+		}
+		if err := validatePriorApprovals(approvals, f); err != nil {
+			res.Status = StatusUnverifiable
+			res.Reason = err.Error()
 			sum.Unverifiable++
 			sum.Results = append(sum.Results, res)
 			continue
@@ -211,17 +344,38 @@ func recordApproval(p *policy.Policy, approvals map[string]priorApproval, r evid
 		return errors.New("approval event has no approval_ref")
 	}
 	ref := *r.ApprovalRef
-	if ref.ApprovalID == "" {
+	if strings.TrimSpace(ref.ApprovalID) == "" {
 		return errors.New("approval event has empty approval_id")
+	}
+	switch ref.Scope {
+	case "call", "session", "value":
+	default:
+		return fmt.Errorf("approval event has invalid scope %q", ref.Scope)
+	}
+	if ref.Scope != p.Approvals.Scope {
+		return fmt.Errorf("approval scope %q does not match policy %q", ref.Scope, p.Approvals.Scope)
 	}
 	if ref.Method != p.Approvals.RequireLocalMethod {
 		return fmt.Errorf("approval method %q does not match policy %q", ref.Method, p.Approvals.RequireLocalMethod)
 	}
-	if _, err := time.Parse(time.RFC3339, ref.ApprovedAt); err != nil {
+	approved, err := time.Parse(time.RFC3339, ref.ApprovedAt)
+	if err != nil {
 		return errors.New("approval event has invalid approved_at")
+	}
+	if ref.ExpiresAt != "" {
+		expires, perr := time.Parse(time.RFC3339, ref.ExpiresAt)
+		if perr != nil {
+			return errors.New("approval event has invalid expires_at")
+		}
+		if !expires.After(approved) {
+			return errors.New("approval event expires_at must be after approved_at")
+		}
 	}
 	if r.Decision == "declassify" && strings.TrimSpace(ref.DeclassifiedRule) == "" {
 		return errors.New("declassify event has no declassified_rule")
+	}
+	if _, exists := approvals[ref.ApprovalID]; exists {
+		return fmt.Errorf("duplicate approval_id %q", ref.ApprovalID)
 	}
 	approvals[ref.ApprovalID] = priorApproval{
 		decision: r.Decision, ref: ref, callDigest: f.CallDigest, sessionID: f.SessionID,
@@ -236,8 +390,7 @@ func approvalBacksAllow(p *policy.Policy, f facts.Facts, r evidence.Receipt, out
 	if !ok {
 		return errors.New("allow receipt references no earlier approval event")
 	}
-	if prior.ref.Method != ref.Method || prior.ref.Scope != ref.Scope || prior.ref.ApprovedAt != ref.ApprovedAt ||
-		prior.ref.ExpiresAt != ref.ExpiresAt || prior.ref.DeclassifiedRule != ref.DeclassifiedRule {
+	if !approvalRefMatchesPrior(*ref, prior) {
 		return errors.New("approval_ref differs from the earlier approval event")
 	}
 	if err := approvalSubjectMatches(prior, f); err != nil {

@@ -225,10 +225,12 @@ func TestCheckpointSaveLoadAndMalformed(t *testing.T) {
 		t.Fatalf("loaded checkpoint failed verify: %v", err)
 	}
 	bad := map[string]string{
-		"missing":  `{"schema":"mcpproof/checkpoint/v1"}`,
-		"unknown":  `{"schema":"mcpproof/checkpoint/v1","size":1,"root_hash":"` + strings.Repeat("a", 64) + `","timestamp":"2026-12-23T10:05:00Z","keyid":"k","signature":"x","extra":1}`,
-		"trailing": `{"schema":"mcpproof/checkpoint/v1","size":1,"root_hash":"` + strings.Repeat("a", 64) + `","timestamp":"2026-12-23T10:05:00Z","keyid":"k","signature":"x"} {}`,
-		"badjson":  `{`,
+		"missing":          `{"schema":"mcpproof/checkpoint/v1"}`,
+		"unknown":          `{"schema":"mcpproof/checkpoint/v1","size":1,"root_hash":"` + strings.Repeat("a", 64) + `","timestamp":"2026-12-23T10:05:00Z","keyid":"k","signature":"x","extra":1}`,
+		"trailing":         `{"schema":"mcpproof/checkpoint/v1","size":1,"root_hash":"` + strings.Repeat("a", 64) + `","timestamp":"2026-12-23T10:05:00Z","keyid":"k","signature":"x"} {}`,
+		"trailing garbage": `{"schema":"mcpproof/checkpoint/v1","size":1,"root_hash":"` + strings.Repeat("a", 64) + `","timestamp":"2026-12-23T10:05:00Z","keyid":"k","signature":"x"} garbage`,
+		"trailing text":    `{"schema":"mcpproof/checkpoint/v1","size":1,"root_hash":"` + strings.Repeat("a", 64) + `","timestamp":"2026-12-23T10:05:00Z","keyid":"k","signature":"x"}x`,
+		"badjson":          `{`,
 	}
 	for name, content := range bad {
 		t.Run(name, func(t *testing.T) {

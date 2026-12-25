@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Hardened runtime: exclusive state-directory lock, canonical request-id matching, fail-closed malformed/batch handling in enforce mode, URL parse fallbacks, approval subject/scope checks, replay prior-approval and receipt/facts validation, transcript/ledger ordering, strict receipt/checkpoint parsing, and `MCPPROOF_APPROVER_CMD`.
+- Streamable HTTP locks: `lock --url/--header`, HTTP support in `verify`/`diff`, HTTP proxy validation (Origin, Content-Type, serialized POST, malformed upstream JSON/SSE rejection).
+- Policy packs and onboarding: `mcpproof/policy-pack/v1` signed packs, AuditScan `/v1/keys`/`/v1/inspect`/`/v1/policy-packs` client with cache/offline verification, `mcpproof inspect` local skill/MCP preflight, `policy init` conservative starter policy, multipart archive upload.
+- Optional sandbox: `internal/sandbox` Docker/Podman argv builder and `wrap --sandbox/--sandbox-image/...` wiring.
+- OpenCode V2 guard plugin: secret discovery, shell env stripping, tool input block/redact, tool result redaction.
+- Evaluation corpus v2 with I4-precedence expectations; `RESULTS.md` and `eval/results/v2/raw/`.
 - Merkle ledger over receipts with RFC 9162-shape roots, signed `mcpproof/checkpoint/v1` checkpoints, `checkpoint pin`, `verify-ledger` with `--pinned-checkpoint` (truncation and prefix-rewrite detection), and the explicit no-pin limitation.
 - `replay` CLI and package: verifies receipts/ledger, binds facts to receipts through `event_hash` (ADR 0008), re-evaluates recorded facts under the loaded policy and registry, validates approval-backed allows, and reports `match`/`event`/`mismatch`/`unverifiable`.
 - Optional analyzer command (`analyze`) with built-in light scanner and Semgrep adapter; separate AuditScan adapter (`adapters/auditscan`) using account-free attest/verify, capability-detected flags, `producer_verified` only with a pinned key, never invoking `scan`; advisory/review-only evidence only.

@@ -168,6 +168,21 @@ func (u *fakeUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch msg.Params.Name {
 		case "echo":
 			text := msg.Params.Arguments.Text
+			if strings.Contains(text, "BADJSON") {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`[{"jsonrpc":"2.0","id":1,"method":"weird"}]`))
+				return
+			}
+			if strings.Contains(text, "BADSSE") {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				fmt.Fprint(w, "event: message\ndata: [{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"weird\"}]\n\n")
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				return
+			}
 			if strings.Contains(text, "SSE") {
 				w.Header().Set("Content-Type", "text/event-stream")
 				w.WriteHeader(http.StatusOK)
@@ -547,6 +562,48 @@ func TestHTTPProxyToolsListDriftJSONAndSSE(t *testing.T) {
 				t.Fatalf("unexpected drift receipts: %+v", entries)
 			}
 		})
+	}
+}
+
+func TestHTTPProxyOriginContentTypeAndMalformedUpstream(t *testing.T) {
+	f := newHTTPFixture(t, false, false)
+
+	initBody := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
+	// Disallowed browser origin is refused before reaching the gate/upstream.
+	resp, _ := f.do(t, http.MethodPost, "/mcp", "application/json", initBody, map[string]string{"Origin": "https://evil.example"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad origin status=%d", resp.StatusCode)
+	}
+	// Non-JSON content type is refused.
+	resp, _ = f.do(t, http.MethodPost, "/mcp", "text/plain", initBody, nil)
+	if resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("bad content type status=%d", resp.StatusCode)
+	}
+	methods, _, _, _ := f.fake.snapshot()
+	if len(methods) != 0 {
+		t.Fatalf("rejected requests reached upstream: %v", methods)
+	}
+	// Loopback Origin is allowed.
+	resp, data := f.do(t, http.MethodPost, "/mcp", "application/json", initBody, map[string]string{"Origin": "http://127.0.0.1:3000"})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"echo"`) {
+		t.Fatalf("loopback origin rejected: status=%d body=%s", resp.StatusCode, data)
+	}
+
+	// Malformed JSON upstream response is replaced, not forwarded verbatim.
+	resp, data = f.postJSON(t, map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "echo", "arguments": map[string]any{"text": "BADJSON"}},
+	}, nil)
+	if resp.StatusCode != http.StatusBadGateway || strings.Contains(string(data), "weird") {
+		t.Fatalf("malformed upstream JSON: status=%d body=%s", resp.StatusCode, data)
+	}
+	// Malformed batch upstream SSE event is replaced, not forwarded verbatim.
+	resp, data = f.postJSON(t, map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{"name": "echo", "arguments": map[string]any{"text": "BADSSE"}},
+	}, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "invalid JSON-RPC") || strings.Contains(string(data), "weird") {
+		t.Fatalf("malformed upstream SSE: status=%d body=%s", resp.StatusCode, data)
 	}
 }
 

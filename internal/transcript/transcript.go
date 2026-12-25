@@ -49,6 +49,12 @@ type Record struct {
 	PriorApprovals  []facts.Approval `json:"prior_approvals,omitempty"`
 }
 
+// envelope is the on-disk wrapper for one encrypted record. V and Alg are
+// fixed protocol identifiers rather than authenticated fields: ReadAll rejects
+// any envelope whose V != 1 or Alg != EnvelopeAlg before attempting
+// decryption, and the AEAD additional data ("mcpproof/transcript/v1") binds
+// the ciphertext to this record domain. Nonce and Ciphertext are authenticated
+// by AES-256-GCM.
 type envelope struct {
 	V          int    `json:"v"`
 	Alg        string `json:"alg"`
@@ -82,6 +88,10 @@ func LoadKey(path string) ([]byte, error) {
 }
 
 // LoadOrCreateKey reads path, generating a random 32-byte key if absent.
+//
+// Key creation writes a uniquely named temp file in the same directory and
+// installs it at path without overwriting an existing file. If concurrent
+// callers race, exactly one key is installed and every caller returns that key.
 func LoadOrCreateKey(path string) ([]byte, error) {
 	if data, err := os.ReadFile(path); err == nil {
 		key, perr := ParseKey(string(data))
@@ -92,21 +102,74 @@ func LoadOrCreateKey(path string) ([]byte, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("transcript: read key: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, fmt.Errorf("transcript: generate key: %w", err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil {
+	payload := []byte(hex.EncodeToString(key) + "\n")
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
+	if err != nil {
+		return nil, fmt.Errorf("transcript: create key temp: %w", err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(payload); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
 		return nil, fmt.Errorf("transcript: write key: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return nil, fmt.Errorf("transcript: install key: %w", err)
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return nil, fmt.Errorf("transcript: sync key: %w", err)
 	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return nil, fmt.Errorf("transcript: chmod key: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return nil, fmt.Errorf("transcript: close key: %w", err)
+	}
+	if err := os.Link(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		// Lost a creation race or the filesystem lacks hard links: use the
+		// installed key if present, otherwise fall back to an exclusive create.
+		if existing, rerr := os.ReadFile(path); rerr == nil {
+			return ParseKey(string(existing))
+		}
+		f, oerr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if oerr != nil {
+			if errors.Is(oerr, os.ErrExist) {
+				existing, rerr := os.ReadFile(path)
+				if rerr != nil {
+					return nil, fmt.Errorf("transcript: read existing key: %w", rerr)
+				}
+				return ParseKey(string(existing))
+			}
+			return nil, fmt.Errorf("transcript: install key: %w", oerr)
+		}
+		if _, werr := f.Write(payload); werr != nil {
+			f.Close()
+			os.Remove(path)
+			return nil, fmt.Errorf("transcript: write key: %w", werr)
+		}
+		if serr := f.Sync(); serr != nil {
+			f.Close()
+			os.Remove(path)
+			return nil, fmt.Errorf("transcript: sync key: %w", serr)
+		}
+		if cerr := f.Close(); cerr != nil {
+			os.Remove(path)
+			return nil, fmt.Errorf("transcript: close key: %w", cerr)
+		}
+		return key, nil
+	}
+	os.Remove(tmpName)
 	return key, nil
 }
 
@@ -225,6 +288,8 @@ func ReadAll(path string, key []byte) ([]Record, error) {
 		return nil, errors.New("transcript: store too large")
 	}
 	var out []Record
+	seenSeq := make(map[int64]int)
+	seenReceipt := make(map[string]int)
 	lines := strings.Split(string(data), "\n")
 	for i, line := range lines {
 		line = strings.TrimSpace(line)
@@ -260,19 +325,33 @@ func ReadAll(path string, key []byte) ([]Record, error) {
 		if err := validate(rec); err != nil {
 			return nil, fmt.Errorf("transcript: line %d: %w", i+1, err)
 		}
+		if first, dup := seenSeq[rec.Seq]; dup {
+			return nil, fmt.Errorf("transcript: line %d: duplicate seq %d (first at line %d)", i+1, rec.Seq, first)
+		}
+		if first, dup := seenReceipt[rec.ReceiptID]; dup {
+			return nil, fmt.Errorf("transcript: line %d: duplicate receipt_id %q (first at line %d)", i+1, rec.ReceiptID, first)
+		}
+		seenSeq[rec.Seq] = i + 1
+		seenReceipt[rec.ReceiptID] = i + 1
 		out = append(out, rec)
 	}
 	return out, nil
 }
 
-// BySeq indexes records by receipt sequence, rejecting duplicates.
+// BySeq indexes records by receipt sequence, rejecting duplicate sequences and
+// duplicate receipt IDs.
 func BySeq(records []Record) (map[int64]Record, error) {
 	out := make(map[int64]Record, len(records))
+	seenReceipt := make(map[string]int64, len(records))
 	for _, r := range records {
 		if prev, dup := out[r.Seq]; dup {
 			return nil, fmt.Errorf("transcript: duplicate seq %d (receipts %s and %s)", r.Seq, prev.ReceiptID, r.ReceiptID)
 		}
+		if prevSeq, dup := seenReceipt[r.ReceiptID]; dup {
+			return nil, fmt.Errorf("transcript: duplicate receipt_id %q (seqs %d and %d)", r.ReceiptID, prevSeq, r.Seq)
+		}
 		out[r.Seq] = r
+		seenReceipt[r.ReceiptID] = r.Seq
 	}
 	return out, nil
 }

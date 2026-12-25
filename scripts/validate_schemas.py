@@ -25,6 +25,9 @@ CASES = [
     ("ledger.json", "ledger-v1.schema.json", None),
     ("checkpoint.json", "checkpoint-v1.schema.json", None),
     ("analyzer-output.json", "analyzer-v1.schema.json", "#/$defs/output"),
+    ("skill-report.json", "skill-report-v1.schema.json", None),
+    ("skill-policy.json", "skill-policy-v1.schema.json", None),
+    ("policy-pack.json", "policy-pack-v1.schema.json", None),
 ]
 
 

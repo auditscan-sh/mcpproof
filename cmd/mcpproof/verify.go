@@ -12,6 +12,7 @@ import (
 func runVerify(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	lockPath := defaultLockPath
 	var server, protocolVersion string
+	var headerParts []string
 	var noLive, asJSON bool
 	timeout := mcpclient.DefaultTimeout
 
@@ -21,6 +22,7 @@ func runVerify(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		"--no-live":          boolFlagTo(&noLive),
 		"--timeout":          durationFlagTo(&timeout),
 		"--protocol-version": stringFlagTo(&protocolVersion, checkNonEmpty("--protocol-version")),
+		"--header":           appendFlagTo(&headerParts, nil),
 		"--json":             boolFlagTo(&asJSON),
 	}
 	parsed, err := parseFlags(args, defs, true)
@@ -40,6 +42,10 @@ func runVerify(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	}
 	if noLive && parsed.commandSet {
 		return usageError(stderr, "verify", errors.New("--no-live cannot be combined with a server command"), writeVerifyUsage)
+	}
+	headers, err := parseHeaderFlags(headerParts)
+	if err != nil {
+		return usageError(stderr, "verify", err, writeVerifyUsage)
 	}
 
 	serverID := server
@@ -96,7 +102,7 @@ func runVerify(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	}
 	serverID = resolved
 
-	drifts, err := liveDrift(l.Servers[serverID], serverID, command, timeout, protocolVersion, stderr)
+	drifts, err := liveDrift(l.Servers[serverID], serverID, command, timeout, protocolVersion, headers, stderr)
 	if err != nil {
 		return fail(err)
 	}

@@ -1,29 +1,27 @@
 # Status
 
-MCPProof is pre-alpha. The runtime and evidence paths below are implemented and tested; interfaces may change before `v1.0.0`.
+MCPProof is pre-alpha. The runtime, policy, inspection, and evidence paths below are implemented and tested; interfaces may change before `v1.0.0`.
 
 ## Working today
 
-- `lock`, `verify`, `diff` and `import --format yash-snapshot` for pinning and checking MCP server manifests and tool definitions.
-- `wrap` as a pass-through stdio relay, with a frame size cap (`-32010` on oversize).
-- `wrap --policy` as an observe/enforce gate over stdio or as a local Streamable HTTP proxy (`--http-listen`, `--upstream`).
-- Four invariants: manifest drift (I1), registered value to egress (I2), untrusted output to a privileged or gated tool (I3), and egress outside the allowlist (I4).
-- Signed Ed25519/DSSE receipts with a canonical hash, hash chain and fsynced decision log. Ledger failure blocks protected actions in enforce mode (`-32022`).
-- RFC 9162-shape Merkle checkpoints, `checkpoint pin`, `verify-ledger --pinned-checkpoint`, and explicit `no_anti_truncation_without_pinned_checkpoint` when no pin is supplied.
-- Offline `replay` over recorded facts, including approval-backed allows and scope/subject/TTL checks.
-- Persistent approvals (`<state-dir>/approvals.jsonl`), opt-in registered-value redaction, and CEL `rules[].when` evaluation.
-- Opt-in encrypted raw-transcript store (`--transcript-store`) and `replay --recompute-facts`.
-- Advisory analyzers: built-in scanner, Semgrep adapter, external command host, and a separate AuditScan attest adapter.
-- Executable 23-case corpus (`mcpproof eval`), `PREREG.md`, `RESULTS.md` and raw outputs under `eval/results/v1/raw/`.
-- Draft v1 schemas, fixtures, review packet and ADRs 0001–0011.
+- `lock`, `verify`, `diff` for stdio and Streamable HTTP MCP servers; `import --format yash-snapshot`.
+- `wrap` pass-through relay, policy gate (stdio and HTTP), state-directory exclusive lock, and optional Docker/Podman container sandbox.
+- Four invariants: manifest drift (I1), registered value to egress (I2), untrusted output to a privileged/gated tool (I3), and egress allowlist (I4). I4, rules, and default deny cannot be bypassed by I2 declassification; malformed/unextractable frames fail closed in enforce mode.
+- Signed Ed25519/DSSE receipts, hash-chained fsynced decision log, Merkle checkpoints with pinning, offline `verify-receipt`, `verify-ledger`, and `replay`.
+- Persistent approvals (`approvals.jsonl`), opt-in redaction, CEL `rules[].when`, optional encrypted transcript store with `replay --recompute-facts`, and `MCPPROOF_APPROVER_CMD` local approval helper for non-TTY clients.
+- Static skill/MCP preflight: `inspect` (capability/risk report, no malicious/safe verdict), `policy init` conservative starter policy, signed policy packs (`mcpproof/policy-pack/v1`) with `policy pack pull/verify`, and AuditScan API client with cache/offline verification.
+- Optional advisory analyzers: built-in scanner, Semgrep adapter, external host, AuditScan attest adapter.
+- OpenCode V2 guard plugin (`integrations/opencode-plugin`): env stripping, secret input block/redact, result redaction.
+- Evaluation corpus v2 (same 23 cases as v1 with I4-precedence expectations), `PREREG.md`, `RESULTS.md`, raw outputs under `eval/results/v2/raw/` (v1 archived).
 
 ## Still open
 
-- Independent external security review.
-- Signed `v1.0.0` release and launch.
-- Adaptive-attacker evaluation round (not part of the corpus-v1 numbers).
-- Resource, prompt, sampling and elicitation content extraction; these currently only raise the trust watermark.
-- JSON-RPC batches, proxy authentication, multi-tenant session isolation, and redaction outside literal `tools/call` name/arguments.
+- Independent external human security review; signed `v1.0.0` release and launch.
+- Adaptive-attacker evaluation round; larger real-world skill/MCP benchmark corpus (AuditScan side).
+- Resource/prompt/sampling/elicitation content extraction; they currently only raise the trust watermark.
+- Multi-client HTTP session isolation beyond serialized POST exchange; proxy-level authentication.
+- Native Windows/macOS container runtime guidance beyond Docker/Podman/WSL2 notes.
+- Redaction outside literal registered values in outbound `tools/call` name/arguments.
 
 ## Checks
 
@@ -33,39 +31,7 @@ go test -race ./...
 python scripts/validate_schemas.py
 python scripts/fixture_smoke.py
 python adapters/auditscan/test_adapter.py
+(cd integrations/opencode-plugin && npm test)
 ```
 
-Schema validation needs Python `jsonschema`; the fixture smoke test needs Python 3.10+ and Node 20.
-
-A local walk through the main paths:
-
-```sh
-go run ./cmd/mcpproof lock --id notes --yes -- python fixtures/servers/notes/server.py
-go run ./cmd/mcpproof verify
-```
-
-> Record decisions in observe mode. Stdin and stdout carry MCP traffic, so this is normally driven by an MCP client.
-
-```sh
-go run ./cmd/mcpproof wrap --observe \
-  --policy fixtures/policy/example.yaml \
-  --registry fixtures/registry/canary.json \
-  --lock mcp.lock --server notes \
-  --state-dir .mcpproof \
-  -- python fixtures/servers/notes/server.py
-```
-
-> Verify the ledger, pin a checkpoint outside the state directory, and replay the recorded decisions.
-
-```sh
-go run ./cmd/mcpproof verify-ledger --state-dir .mcpproof
-go run ./cmd/mcpproof checkpoint pin --state-dir .mcpproof --out checkpoint.pin.json
-go run ./cmd/mcpproof verify-ledger --state-dir .mcpproof --pinned-checkpoint checkpoint.pin.json
-go run ./cmd/mcpproof replay --state-dir .mcpproof \
-  --policy fixtures/policy/example.yaml \
-  --registry fixtures/registry/canary.json
-```
-
-## Limits
-
-See [README.md](../README.md#limits) for the short list and [THREAT_MODEL.md](THREAT_MODEL.md) for the full analysis. The main boundaries: literal registered values only, protocol-visible fields only, MCP traffic only, local approval method rather than human identity, and no completeness or anti-truncation without a pinned checkpoint.
+Schema validation needs Python `jsonschema`; fixture smoke needs Python 3.10+ and Node 20. CI adds Windows tests, CodeQL, evaluation corpus and fuzz smoke.

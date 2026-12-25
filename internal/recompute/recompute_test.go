@@ -232,6 +232,7 @@ func TestRecomputeFromEncryptedTranscripts(t *testing.T) {
 	rs, replayEntries, err := Recompute(Options{
 		Entries: entries, Policy: pol, Registry: reg, Lock: l, ServerID: "srv",
 		PolicyDigest: pd, RegistryDigest: reg.Digest(), Records: bySeq,
+		PublicKey: signer.Public,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -291,6 +292,37 @@ func TestRecomputeFromEncryptedTranscripts(t *testing.T) {
 	rs, _, err = Recompute(Options{Entries: entries, Policy: pol, Registry: reg, Lock: l, ServerID: "srv", PolicyDigest: pd, RegistryDigest: reg.Digest(), Records: bad})
 	if err != nil || rs.OK || rs.Mismatched != 1 {
 		t.Fatalf("receipt binding tamper not detected: %+v %v", rs, err)
+	}
+	// Transcript record mode must match the receipt mode.
+	bad = clone()
+	r1 = bad[1]
+	r1.Mode = "observe"
+	bad[1] = r1
+	rs, _, err = Recompute(Options{Entries: entries, Policy: pol, Registry: reg, Lock: l, ServerID: "srv", PolicyDigest: pd, RegistryDigest: reg.Digest(), Records: bad, PublicKey: signer.Public})
+	if err != nil || rs.OK || rs.Mismatched != 1 || rs.Results[0].Status != StatusMismatch || !strings.Contains(rs.Results[0].Error, "mode") {
+		t.Fatalf("transcript mode tamper not detected: %+v %v", rs, err)
+	}
+	// Recorded entry facts mode must also match the receipt mode.
+	badEntries := append([]evidence.DecisionEntry(nil), entries...)
+	var tamperedFacts map[string]any
+	if err := json.Unmarshal(badEntries[0].Facts, &tamperedFacts); err != nil {
+		t.Fatal(err)
+	}
+	tamperedFacts["mode"] = "observe"
+	rawTamperedFacts, err := json.Marshal(tamperedFacts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badEntries[0].Facts = rawTamperedFacts
+	rs, _, err = Recompute(Options{Entries: badEntries, Policy: pol, Registry: reg, Lock: l, ServerID: "srv", PolicyDigest: pd, RegistryDigest: reg.Digest(), Records: bySeq, PublicKey: signer.Public})
+	if err != nil || rs.OK || rs.Mismatched != 1 || !strings.Contains(rs.Results[0].Error, "mode") {
+		t.Fatalf("recorded facts mode tamper not detected: %+v %v", rs, err)
+	}
+	// Optional PublicKey makes Recompute verify signatures and chain first.
+	badEntries = append([]evidence.DecisionEntry(nil), entries...)
+	badEntries[0].Receipt.Decision = "allow"
+	if _, _, err := Recompute(Options{Entries: badEntries, Policy: pol, Registry: reg, Lock: l, ServerID: "srv", PolicyDigest: pd, RegistryDigest: reg.Digest(), Records: bySeq, PublicKey: signer.Public}); err == nil {
+		t.Fatal("tampered receipt accepted with PublicKey set")
 	}
 	// Invalid options fail loudly.
 	if _, _, err := Recompute(Options{}); err == nil {

@@ -4,6 +4,7 @@
 package recompute
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/auditscan-sh/mcpproof/internal/facts"
 	"github.com/auditscan-sh/mcpproof/internal/gate"
 	"github.com/auditscan-sh/mcpproof/internal/jcs"
+	"github.com/auditscan-sh/mcpproof/internal/ledger"
 	"github.com/auditscan-sh/mcpproof/internal/lock"
 	"github.com/auditscan-sh/mcpproof/internal/lockfile"
 	"github.com/auditscan-sh/mcpproof/internal/policy"
@@ -38,6 +40,9 @@ type Options struct {
 	PolicyDigest   string
 	RegistryDigest string
 	Records        map[int64]transcript.Record
+	// PublicKey, when non-empty, makes Recompute verify every receipt
+	// signature and the seq/prev_hash chain before recomputing any facts.
+	PublicKey ed25519.PublicKey
 }
 
 // EntryResult is the recomputation result for one ledger entry.
@@ -67,6 +72,11 @@ type Summary struct {
 func Recompute(opts Options) (Summary, []evidence.DecisionEntry, error) {
 	if opts.Policy == nil || opts.Registry == nil || opts.Lock == nil {
 		return Summary{}, nil, errors.New("recompute: policy, registry, and lock are required")
+	}
+	if len(opts.PublicKey) > 0 {
+		if _, err := ledger.VerifyEntries(opts.Entries, opts.PublicKey); err != nil {
+			return Summary{}, nil, err
+		}
 	}
 	serverID := opts.ServerID
 	srv, ok := opts.Lock.Servers[serverID]
@@ -129,6 +139,35 @@ func Recompute(opts Options) (Summary, []evidence.DecisionEntry, error) {
 			continue
 		}
 		res.RecordedEventHash = recordedHash
+		var recordedFacts facts.Facts
+		if uerr := json.Unmarshal(entry.Facts, &recordedFacts); uerr != nil {
+			res.Status = StatusError
+			res.Error = "recorded facts are not a facts document: " + uerr.Error()
+			sum.Errors++
+			sum.Results = append(sum.Results, res)
+			continue
+		}
+		if r.Mode != gate.ModeEnforce && r.Mode != gate.ModeObserve {
+			res.Status = StatusMismatch
+			res.Error = fmt.Sprintf("receipt mode %q is not enforce or observe", r.Mode)
+			sum.Mismatched++
+			sum.Results = append(sum.Results, res)
+			continue
+		}
+		if recordedFacts.Mode != r.Mode {
+			res.Status = StatusMismatch
+			res.Error = "recorded facts mode does not match receipt mode"
+			sum.Mismatched++
+			sum.Results = append(sum.Results, res)
+			continue
+		}
+		if r.Enforcing != (r.Mode == gate.ModeEnforce) {
+			res.Status = StatusMismatch
+			res.Error = "receipt enforcing flag does not match receipt mode"
+			sum.Mismatched++
+			sum.Results = append(sum.Results, res)
+			continue
+		}
 		rec, found := opts.Records[r.Seq]
 		if !found {
 			res.Status = StatusMissing
@@ -140,6 +179,13 @@ func Recompute(opts Options) (Summary, []evidence.DecisionEntry, error) {
 		if rec.ReceiptID != r.ReceiptID || rec.SessionID != r.SessionID || rec.ClockTS != r.Timestamp {
 			res.Status = StatusMismatch
 			res.Error = "transcript record binding does not match receipt (receipt_id/session/clock)"
+			sum.Mismatched++
+			sum.Results = append(sum.Results, res)
+			continue
+		}
+		if rec.Mode != r.Mode {
+			res.Status = StatusMismatch
+			res.Error = fmt.Sprintf("transcript record mode %q does not match receipt mode %q", rec.Mode, r.Mode)
 			sum.Mismatched++
 			sum.Results = append(sum.Results, res)
 			continue

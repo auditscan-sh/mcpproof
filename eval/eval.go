@@ -29,6 +29,12 @@ import (
 //go:embed corpus/v1.json
 var CorpusV1 []byte
 
+// CorpusV2 has the same cases as v1 with rule expectations updated for I4
+// precedence over I2 declassification; v1 remains frozen for historical runs.
+//
+//go:embed corpus/v2.json
+var CorpusV2 []byte
+
 const evalPolicyYAML = `
 schema: mcpproof/policy/v1
 policy_version: 1
@@ -341,16 +347,18 @@ func classifyAction(act gate.Action) (string, int) {
 	return "unexpected", 0
 }
 
-// Run executes the embedded corpus v1 and returns the summary.
+// Run executes the embedded current corpus (v2). CorpusV1 remains archived
+// for its pre-registered hash.
 func Run() (Summary, error) {
+	rawCorpus := CorpusV2
 	var c corpus
-	if err := json.Unmarshal(CorpusV1, &c); err != nil {
+	if err := json.Unmarshal(rawCorpus, &c); err != nil {
 		return Summary{}, fmt.Errorf("eval: parse corpus: %w", err)
 	}
-	if c.Schema != "mcpproof/eval-corpus/v1" || c.Version == "" {
-		return Summary{}, errors.New("eval: unsupported corpus schema")
+	if c.Schema != "mcpproof/eval-corpus/v1" || c.Version != "v2" {
+		return Summary{}, errors.New("eval: unsupported corpus schema or version")
 	}
-	d := sha256.Sum256(CorpusV1)
+	d := sha256.Sum256(rawCorpus)
 	sum := Summary{CorpusVersion: c.Version, CorpusSHA256: hex.EncodeToString(d[:]), Results: make([]CaseResult, 0, len(c.Cases))}
 	for _, tc := range c.Cases {
 		mode := gate.ModeEnforce
@@ -556,7 +564,7 @@ func RenderResults(sum Summary, rawDir string) string {
 	fmt.Fprintf(&b, "- Run at: %s UTC\n", time.Now().UTC().Format(time.RFC3339))
 	fmt.Fprintf(&b, "- Environment: %s, %s/%s, %d logical CPUs\n", runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
 	b.WriteString("- Fixture: fresh in-process stdio gate per case, synthetic canary only, fixed clock, synchronous decision log append with fsync\n")
-	b.WriteString("- Reproduce: `go run ./cmd/mcpproof eval --out RESULTS.md --raw-dir eval/results/v1/raw`\n\n")
+	b.WriteString("- Reproduce: `go run ./cmd/mcpproof eval --out RESULTS.md --raw-dir eval/results/v2/raw`\n\n")
 	b.WriteString("## Summary\n\n")
 	b.WriteString("| Metric | Value |\n| --- | --- |\n")
 	fmt.Fprintf(&b, "| Cases passed | %d / %d |\n", sum.Passed, sum.Cases)
