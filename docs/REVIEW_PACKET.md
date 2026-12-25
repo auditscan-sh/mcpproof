@@ -1,21 +1,23 @@
 # Review packet
 
-This packet is for independent reviewers of the pre-release MCPProof code and design. It lists what to attack, what to run, and what claims are in and out of scope.
+This packet is for an independent review of MCPProof before a stable release. It lists where to look, what to run and what is already out of scope.
 
-## What to review
+## Where to look
 
-1. **Policy evaluator** (`internal/policy`, `docs/FACTS.md`): determinism, purity (no clock/network/random/environment reads), invariant coverage I1 to I4, default-deny behavior, prior-approval and declassification semantics.
-2. **Flow extraction** (`internal/facts`): trust watermark rules, argument traversal, URL/markdown/email/shell extraction, host allowlist and private-range checks, bypasses that are claimed to be in or out of scope.
-3. **Registry and commitments** (`internal/registry`): keyed HMAC commitment and registry digest, opaque `vref_` derivation, literal matching, redaction, absence of raw values in facts/receipts/logs.
-4. **Receipts and evidence** (`internal/evidence`): canonical payload definition, hash exclusion rules, DSSE PAE encoding, Ed25519 signature verification, decision log append/fsync behavior, failure handling.
-5. **Gate and relay** (`internal/gate`): complete mediation of `tools/call`, `initialize`, and `tools/list`; message ordering and concurrency; error responses; WAL failure; observe vs enforce; approval handling; oversize-frame behavior.
-6. **Ledger, checkpoints, replay** (`internal/ledger`, `internal/replay`): RFC 9162-shape Merkle root, signed checkpoint payload, prefix verification, truncation/rollback detection, facts-to-receipt binding, approval-event handling, digest pinning.
-7. **Threat model and claims** (`docs/THESIS.md`, `docs/THREAT_MODEL.md`, `README.md`, `docs/FACTS.md`): overclaims, missing limitations, mismatches between documentation and code.
-8. **Runtime features** (`internal/approvals`, `internal/policy/cel.go`, `internal/transcript`, `internal/recompute`, `internal/httpwrap`): persistent approval scope/subject/TTL and replay binding; CEL purity/fail-closed behavior, redaction precedence and forwarded-frame rewriting; AES-256-GCM transcript binding, wrong-key/tamper detection, and recompute context; HTTP request/response/SSE mediation, batch rejection, session header relay, loopback default, and error paths.
+| Area | Code and docs | What to attack |
+| --- | --- | --- |
+| Policy evaluator | `internal/policy`, `docs/FACTS.md` | Determinism, purity, default-deny, invariant order, approvals and CEL rules |
+| Flow extraction | `internal/facts` | Trust watermark, argument traversal, URL/markdown/email/shell extraction, host checks |
+| Registry and commitments | `internal/registry` | Keyed HMAC commitments, registry digest, opaque refs, literal matching, raw-value absence |
+| Receipts and log | `internal/evidence` | Canonical payload, hash exclusions, DSSE PAE, Ed25519 verification, append/fsync failure handling |
+| Gate and relay | `internal/gate` | Complete mediation, ordering, concurrency, observe vs enforce, approvals, oversize frames |
+| Ledger, checkpoints, replay | `internal/ledger`, `internal/replay` | Merkle shape, signed checkpoints, truncation/rollback detection, facts binding, approval validation |
+| Runtime features | `internal/approvals`, `internal/policy/cel.go`, `internal/transcript`, `internal/recompute`, `internal/httpwrap` | Approval scope/TTL, redaction precedence, CEL fail-closed behavior, transcript tamper detection, HTTP and SSE mediation |
+| Claims | `README.md`, `docs/THESIS.md`, `docs/THREAT_MODEL.md`, `docs/FACTS.md` | Overclaims, missing limits, documentation that outruns the code |
 
-Out of scope for this review: external business context, unreleased plans, and projects outside this repository.
+External business context and unreleased plans are out of scope.
 
-## How to run
+## Running the checks
 
 ```sh
 go test ./...
@@ -25,31 +27,30 @@ python scripts/fixture_smoke.py
 python adapters/auditscan/test_adapter.py
 ```
 
-Requires Go 1.26 (dependencies in `go.mod`: `yaml.v3` and `cel-go`), Python 3.10+ with `jsonschema`, and Node 20 for fixture tests. CI runs the same suite plus a short fuzz smoke on the frame decoder and the evaluation corpus.
+Requires Go 1.26 (`yaml.v3` and `cel-go` in `go.mod`), Python 3.10+ with `jsonschema`, and Node 20. CI adds CodeQL, the evaluation corpus and a short frame-decoder fuzz smoke.
 
-## Known constraints (not bugs unless the code contradicts them)
+## Constraints that are design choices, not bugs
 
-- Only registered values in protocol-visible fields are matched, literally and without normalization. Paraphrased, encoded, transformed, or unregistered data is out of scope.
-- Only `tools/call` arguments/name and `initialize`/`tools/list` responses are parsed for invariant decisions. Resource, prompt, sampling, and elicitation payloads currently only raise the trust watermark.
-- Trust uses a per-session exposure watermark, not dataflow tracking through model output.
-- Local approvals attest to the local approval method (`tty:local-user`), not human identity. Persisted approvals (`approvals.jsonl`) are reused only within the policy scope (`call`/`session`/`value`), local method, subject, and expiry; replay validates reused allows against earlier approval events.
-- Policy `rules[].when` expressions are CEL over `facts` (dynamic map, must return bool), evaluated after hard I1/I2/I4 and before tool/I3/default handling. Compile errors refuse the policy; runtime errors and non-bool results fail closed as `policy.rule_error`. Rules receive no clock/network/random/environment functions.
-- The receipt chain is a hash chain over receipts with signed Merkle checkpoints on demand. Without a pinned checkpoint, truncation cannot be detected.
-- Raw registered values are never written to facts, receipts, or logs; value references are opaque ids or keyed commitments. With `redaction.enabled`, literal registered values in outbound tool name/arguments are replaced with `<vref_...>` placeholders on an otherwise-allowed I2 call; I1, I4, default-deny, and I3 approval requirements still win. Redaction does not rewrite server responses or non-`tools/call` payloads.
-- Encrypted raw transcripts are opt-in (`--transcript-store`), AES-256-GCM per record under a local key, separate from the ledger. `replay --recompute-facts` re-extracts facts from decrypted frames using stored context (clock, prior approvals, watermark, digests) and compares digests; wrong key, tampered ciphertext, missing records, or altered frames fail closed.
-- The Streamable HTTP proxy accepts one JSON-RPC message per POST (batches rejected), streams JSON or SSE responses through `HandleServer`, relays upstream headers including `Mcp-Session-Id`, binds loopback by default, and adds no authentication of its own. `GET`/`DELETE` and non-200 upstream responses are relayed as described in `docs/CLI.md`.
+- Registered values are matched literally in protocol-visible fields. Encoded, paraphrased, transformed or unregistered data is out of scope.
+- Only `tools/call` name/arguments and `initialize`/`tools/list` responses are parsed for decisions. Other payloads only raise the trust watermark.
+- The watermark tracks exposure in a session, not semantic dataflow through model output.
+- Local approvals attest to the local method (`tty:local-user`), not human identity. Persisted approvals (`approvals.jsonl`) are scoped to `call`, `session` or `value`, method, subject and expiry; replay checks them against earlier approval events.
+- CEL `rules[].when` evaluate over the normalized `facts` map and must return a bool. Compile errors reject the policy; runtime errors fail closed as `policy.rule_error`.
+- Raw registered values never enter facts, receipts or logs. Redaction replaces literal registered values in outbound `tools/call` name/arguments on otherwise-allowed I2 calls; I1/I4/default-deny/I3 still win.
+- The transcript store is opt-in, AES-256-GCM encrypted per record under a local key, and separate from the ledger. `replay --recompute-facts` re-extracts facts using context stored in each record; wrong key, tampered records, missing entries and altered frames fail closed.
+- The HTTP proxy accepts one JSON-RPC message per POST, rejects batches, relays JSON and SSE responses through the gate, binds loopback by default and adds no authentication.
 
-## Questions reviewers should try to answer
+## Questions to try to answer
 
-- Can a registered value reach an egress extraction without triggering I2, or after a malformed/oversized message, via an unhandled MCP primitive, or through tool-name handling?
-- Can an untrusted tool result be followed by a privileged call without approval, including when requests overlap or arrive out of order?
-- Can a drifted tool manifest or substituted server identity pass I1 through `initialize`, `tools/list`, pagination, error responses, or notification interleavings?
-- Can receipts, facts, decision-log entries, or checkpoints be modified, reordered, dropped, truncated, or replayed without detection?
-- Can `replay` accept a decision that does not follow from the recorded facts under the pinned policy/registry, or reject a valid approval-backed decision?
-- Can an approval be reused outside its scope/subject/TTL, or can a persisted approval mismatch the ledger event backing a reused allow?
-- Can a CEL rule bypass I1/I2/I4 or fail open on runtime errors, or can redaction leak a raw value into forwarded frames, receipts, facts, or logs?
-- Can `replay --recompute-facts` accept a swapped, altered, truncated, or wrong-key transcript record?
-- Can a client bypass the HTTP gate with batching, malformed bodies, SSE framing, header confusion, or non-200 upstream responses; can a non-loopback listener be started without explicit opt-in?
-- Is any claim in README, THESIS, THREAT_MODEL, or FACTS stronger than the implementation and tests support?
+- Can a registered value reach an egress extraction without I2, including after malformed, oversized or out-of-order messages, or through tool-name handling?
+- Can untrusted output lead to a privileged call without approval, including across overlapping requests?
+- Can manifest drift or server identity substitution pass I1 through `initialize`, `tools/list`, pagination, errors or notification order?
+- Can receipts, facts, log entries or checkpoints be edited, reordered, dropped, truncated or replayed without detection?
+- Can `replay` accept a decision that does not follow from the facts, or reject a valid approval-backed allow?
+- Can an approval be reused outside its scope, subject or TTL, or mismatch the ledger event behind it?
+- Can a CEL rule bypass I1/I2/I4 or fail open, or can redaction leak a raw value into forwarded frames, facts, receipts or logs?
+- Can `replay --recompute-facts` accept a swapped, altered, truncated or wrong-key transcript record?
+- Can a client bypass the HTTP gate with batching, malformed bodies, SSE framing, header confusion or non-200 upstream responses? Can a non-loopback listener start without opt-in?
+- Is any public claim stronger than the implementation and tests support?
 
-Report findings through the repository's private vulnerability reporting channel for security issues, or open a normal issue for documentation and non-sensitive correctness gaps.
+Report security findings through the repository's private vulnerability reporting channel. Open a normal issue for documentation or non-sensitive bugs.

@@ -1,164 +1,116 @@
-# MCPProof Thesis
+# Thesis
 
-MCPProof is a local policy enforcement proxy for the Model Context Protocol (MCP). It sits between an MCP client and its MCP servers. It pins what those servers expose, blocks risky tool actions and egress, and writes signed receipts that can be replayed and verified offline. The decision path is deterministic and contains no LLM.
+MCPProof is a local policy enforcement proxy for the Model Context Protocol. It sits between an MCP client and its servers, pins what those servers expose, checks tool calls and manifest responses against a deterministic policy, and writes signed receipts that can be verified and replayed offline. No model is involved in the decision path.
 
-MCPProof v1.0 has three modes: audit-only (`lock`, `verify`, `diff`), observe (`wrap --observe`), and enforce (`wrap`), over stdio or an optional local Streamable HTTP proxy (`wrap --http-listen --upstream`). The lockfile is always `mcp.lock`. The target artifact is a single Go binary.
+It can run in three ways: audit-only (`lock`, `verify`, `diff`), observe (`wrap --observe`) and enforce (`wrap`). Enforce mode covers stdio and a local Streamable HTTP proxy (`wrap --http-listen --upstream`). The lock file is always `mcp.lock`.
 
-## The enforcement boundary
+## The boundary
 
-"Blocks" means a decision enforced at the MCP proxy. In enforce mode (`wrap`), MCPProof evaluates MCP traffic on stdio before it reaches the server or before a result returns to the client. Audit-only commands (`lock`, `verify`, `diff`) operate on manifests and the lockfile; they are not in the request path. Observe mode (`wrap --observe`) records under policy without enforcement. The optional Streamable HTTP proxy applies the same gate, receipts, and ledger to JSON and SSE MCP traffic, binds loopback by default, and rejects JSON-RPC batches; it adds no authentication of its own.
-
-The claim stops at that boundary:
-
-- MCPProof inspects MCP messages and local policy state, not model weights, hidden reasoning, or server-side implementation.
-- MCPProof mediates protocol-visible fields, not host filesystem or network activity that a server performs outside the protocol.
-- MCPProof governs only MCP traffic routed through it. Servers reached by another path are outside the guarantee.
-- Only enforce mode makes blocking decisions. Audit-only and observe modes produce evidence without protection.
+"Blocks" means a decision enforced at the MCP proxy. MCPProof inspects MCP messages and local policy state, not model weights, hidden reasoning or server internals. It mediates protocol-visible fields, not host filesystem or network activity outside the protocol. Servers reached by another path are outside the guarantee. Only enforce mode blocks; observe and audit modes produce evidence without protection.
 
 ## Prompt injection is a capability and flow problem
 
-Prompt injection is often framed as a classification problem: detect malicious instructions before the model follows them. That framing fails structurally. Untrusted text arrives through tool results, resources, and external content. The model reads it and may act on it. The model is stochastic, and the space of paraphrases and encodings is open-ended. A detector asked to recognize every malicious instruction competes with the generative capacity of the model it is meant to constrain.
+Prompt injection is often framed as a detection problem: recognize the malicious instruction before the model follows it. That framing has a ceiling. Untrusted text arrives through tool results and resources, the model is stochastic, and paraphrases and encodings are open-ended. A detector asked to recognize every bad instruction competes with the generative capacity of the model it is meant to constrain.
 
-The security-relevant event is not what the model believes. It is which tool is called, with which arguments, against which server, and where data is sent. When those facts appear in protocol-visible fields, they are finite and inspectable at the MCP boundary. A prompt injection that steers the model's behavior matters only if the resulting action is permitted.
+The observable event is smaller: which tool is called, with which arguments, against which server, and where data leaves. When those facts are in protocol-visible fields, they are finite and inspectable at the MCP boundary. A prompt injection only matters if the resulting action is one the policy allows.
 
-This reframes the defense. MCPProof does not try to separate good instructions from bad ones. It constrains four things at the boundary:
+That gives four things to constrain:
 
-- the tool surface, so a server cannot change what it offers without re-approval;
-- data flow, so registered sensitive values and untrusted content cannot reach egress or privileged effects without a policy gate;
-- destinations, so egress outside the allowlist is denied;
-- evidence, so every decision is recorded in signed, replayable form.
+- the tool surface, so a server cannot silently change what it offers;
+- registered values, so they cannot reach egress without a gate or approval;
+- untrusted content, so it cannot drive a privileged tool without approval;
+- destinations, so egress outside the allowlist is denied.
 
 No step asks a model to judge another model.
 
 ## A deterministic boundary around a stochastic model
 
-An MCPProof decision is a pure function of recorded normalized facts. The policy evaluator does not read the wall clock, open network connections, draw random values, or read the process environment. Time, approval state, and digest values are supplied as input facts. The policy digest, registry digest, and lock digest are pinned into each decision, and the manifest digest is pinned into the receipt.
+An MCPProof decision is a pure function of recorded normalized facts. The evaluator reads no wall clock, opens no socket, draws no random value and reads no environment variable. Clock, approval state and digest values arrive as facts. Policy, registry and lock digests are pinned into each decision, and the manifest digest is pinned into the receipt.
 
-Given the same facts, the decision recomputes to the same result. Determinism does not mean MCPProof knows what the model intended. It means the policy outcome cannot vary with clock skew, network state, random sampling, or ambient environment. That is what makes offline replay meaningful. It is also what separates the model's stochastic behavior from the enforcement mechanism.
+Given the same facts, the same decision follows. That does not mean MCPProof knows what the model meant. It means the policy result cannot vary with clock skew, network state, sampling or ambient environment, which is what makes offline replay meaningful.
 
-This design rejects a model-based policy judge. A second model adds the same stochastic surface as the first, creates an unverifiable decision path, and turns replay into a sampling exercise. A deterministic evaluator over normalized facts can be tested, tied to a policy digest, and replayed offline. The cost is expressiveness: policies can only reason about facts the extractor records and the policy language models. That cost is stated in the limitations rather than hidden behind a classifier.
+A model-based judge would add the same stochastic surface as the model it is judging and turn replay into a sampling exercise. A deterministic evaluator over recorded facts can be tested, tied to a policy digest and replayed offline. The cost is expressiveness: policy can only reason about fields the extractor records. That cost is stated below rather than hidden.
 
-## What v1 enforces
+## Invariants
 
-### I1. Manifest drift = deny
+### I1: manifest drift is denied
 
-`mcp.lock` hash-pins tool definitions, schemas, annotations, and server identity separately. The pinned annotations are `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`, and `title`. A changed or new tool requires re-approval. Drift is denied, and denied calls are recorded.
+`mcp.lock` hash-pins server identity and, for each tool, its description, input schema, output schema, annotations and full canonical object. A changed tool, a new tool or an identity change requires re-approval. Drift is denied and recorded.
 
-Annotations are untrusted advisory inputs. They are pinned but never blindly trusted; pinning makes changes visible, not annotations true. Privileged effect classes (write, exec, net, delete) come from policy, not from annotations alone.
+Annotations are advisory inputs. Pinning makes changes visible, not annotations true. Effect classes (`read`, `write`, `exec`, `net`, `delete`) and `privileged` come from policy, not from server hints.
 
-### I2. Secret -> egress = deny
+### I2: registered value to egress is denied
 
-MCPProof holds a registry of secrets and canaries, with optional registered PII categories. A registered value leaving through tool arguments, URLs, markdown links or images, mail destinations, or shell destinations is blocked unless a recorded approval declassifies it. Declassification approvals are scoped and expire.
+A local registry holds secrets, canaries and optional PII categories, each with a value reference. A registered value in tool arguments or the tool name paired with an extracted destination is denied unless a scoped, expiring approval declassifies it, or the policy enables redaction and the call is otherwise allowed.
 
-Sensitivity applies only to registered identifiers in protocol-visible fields. It is not a judgment about arbitrary text. Value references in evidence are opaque IDs (`vref_...`) and/or keyed HMAC-SHA-256 under a per-install commitment key. Salted hashes are not used. Raw secret values are never written to the ledger or to receipts.
+Sensitivity applies only to registered identifiers in protocol-visible fields. Evidence carries opaque `vref_` ids or keyed HMAC-SHA-256 commitments under a per-install key. Raw registered values never enter facts, receipts or the decision log.
 
-### I3. Untrusted output -> privileged tool = require approval
+### I3: untrusted output to a privileged tool requires approval
 
-Content is labeled on a trust lattice: `system < user < tool_output < external_content`, with join = max. Output derived from tool results, resources, or external content that feeds a write, shell, network, or other privileged tool triggers an approval gate. Privileged effect classes come from policy.
+Trust is a lattice: `system < user < tool_output < external_content`, with join equal to the maximum. A session watermark records the most untrusted content seen so far. Once a tool result or other untrusted content has appeared, a call to a privileged or `require_approval_when_untrusted` tool asks the local approver. No approval channel means the call is blocked.
 
-This is a coarse flow rule over recorded labels and protocol-visible fields. It is not semantic information-flow control over arbitrary model content.
+This is a coarse exposure rule over recorded labels and protocol-visible fields, not semantic information-flow control over model text.
 
-### I4. Egress outside allowlist = deny
+### I4: egress outside the allowlist is denied
 
-Destinations parsed from protocol-visible arguments must match the policy allowlist. A destination outside the allowlist is denied.
+Destinations extracted from tool arguments must match the policy allowlist. URLs, markdown links and images, email addresses, shell redirections and private-range IP hosts are checked.
 
 ## Why the invariants overlap
 
-Each invariant addresses a failure the others do not:
+- Pinning stops silent changes to the tool surface; it does not stop an approved tool from being misused.
+- I2 stops registered values leaving through mediated sinks; it cannot classify unregistered text or forbid destinations policy allows.
+- I3 gates untrusted content entering privileged effects; it does not judge whether content is malicious.
+- I4 denies disallowed destinations; it does not know which value is leaving through an allowed one.
+- Receipts bind a decision to the inputs that produced it; they do not make the decision safe.
 
-- Pinning prevents silent changes to the callable surface. It does not stop an approved tool from being misused.
-- I2 blocks registered values from leaving through mediated sinks. It does not constrain destinations the policy allows, and it cannot classify unregistered text.
-- I3 gates untrusted input that reaches privileged effects. It is a coarse label rule, not a semantic judgment about model content.
-- I4 denies destinations outside the allowlist. It does not detect which value is leaving through an allowed destination.
-- Receipts bind each decision to the policy, registry, lock, and manifest digests that produced it. They do not make the decision safe.
+An allowed destination can still be the wrong place for a secret. A pinned tool can still be dangerous. Policy has to answer all four questions before an action is forwarded.
 
-The overlap is deliberate. An allowed destination can still be the wrong place for a secret. A privileged tool can still be called with untrusted content. A pinned tool can still be dangerous. Policy must answer all four questions before an action is forwarded.
+## Receipts, ledger and replay
 
-## Threat classes addressed
+Every decision produces a `mcpproof/receipt/v1` receipt signed with Ed25519 using DSSE. It records the receipt id, session, sequence, timestamp, `event_hash`, decision, matched rules, policy/registry/lock/manifest digests, label summary, value refs, egress extractions, approval ref, enforcing flag, previous hash, hash, limitations and signatures.
 
-- Tool poisoning and dishonest annotations: annotations are pinned so they cannot change silently, and policy assigns effect classes instead of trusting `readOnlyHint` or related hints.
-- Rug pulls, tool shadowing, and accidental drift: definitions, schemas, annotations, and server identity are hash-pinned separately. Drift is denied until re-approval.
-- Registered secret or canary exfiltration: I2 blocks registered values at mediated sinks unless a scoped, expiring approval declassifies the flow.
-- Untrusted content steering a privileged call: I3 raises the label of output derived from tool results, resources, or external content and gates privileged tools.
-- Unapproved or unrecognized destinations: I4 denies protocol-visible destinations outside the allowlist.
-- Retroactive tampering with the record: Ed25519 and DSSE signatures plus the ledger hash chain detect modification or reordering of present entries without the signing key. Detecting rollback or truncation requires a pinned checkpoint.
-- Silent fail-open on infrastructure failure: protected actions use write-ahead append and fsync and block with `LEDGER_UNAVAILABLE` when the ledger cannot be written.
+Receipts are chained in an append-only JSONL ledger, `mcpproof/ledger/v1`. Merkle checkpoints in RFC 9162 shape can be pinned outside the ledger's write scope to detect truncation or a rewritten prefix. Without a pin, the chain proves integrity and order of the entries present, not completeness.
 
-Each control has a bounded claim. The next sections state the evidence and the limits.
+`replay` recomputes each decision from the recorded facts under the pinned policy, registry, lock and manifest digests, and compares the result with the signed receipt. Approval-backed allows are accepted only when an earlier matching `approve` or `declassify` event exists in the verified ledger with a compatible scope, subject, method and clock window.
 
-## Receipts, ledger, and replay
-
-Every decision produces a `mcpproof/receipt/v1` receipt signed with Ed25519 using DSSE. Fields include `receipt_id`, `session_id`, `seq`, `timestamp` (the recorded clock fact), `event_hash`, `decision`, `matched_rules`, `policy_digest`, `registry_digest`, `lock_digest`, `manifest_digest`, `labels_summary`, `value_refs`, `egress_extractions`, `approval_ref`, `enforcing`, `degraded`, `prev_hash`, `hash`, `limitations[]`, and `signatures[]`.
-
-Receipts are chained in an append-only JSONL ledger, `mcpproof/ledger/v1`, with `seq` and `prev_hash`, plus Merkle checkpoints in RFC 9162 shape. Optional client-side checkpoint pinning detects rollback or truncation relative to a pinned checkpoint.
-
-Replay runs over recorded normalized decision facts: matched rule inputs, label summary, matched registered-value IDs, egress extractions, approval and clock facts, digests, and mode. It recomputes the decision and verifies receipt and ledger integrity. Replay proves decision recomputation from recorded facts and receipt and ledger integrity. It does not prove that the extractor classified raw traffic correctly unless the raw transcript is supplied and `--recompute-facts` is used. It does not prove completeness.
-
-An optional separate encrypted raw-transcript store can support re-extraction. It is never part of receipts.
-
-Replay has a narrow purpose. It answers whether the recorded decision follows from the recorded facts under the recorded policy, registry, lock, and manifest digests. It does not recreate the model's context, recover unrecorded facts, or turn a local log into proof of completeness. The first two questions require the optional raw transcript with `--recompute-facts`; the last requires a pinned checkpoint. Even then, the answers hold only within the stated limits.
-
-## Why signed receipts
-
-A plain local log is useful for debugging and weak for accountability. Whoever can write the file can usually rewrite history. Ed25519 receipts with DSSE make each decision attributable to a signing key, and the ledger hash chain fixes order for the entries that remain. Merkle checkpoints in RFC 9162 shape allow a verifier to check consistency of a prefix without replaying the entire ledger.
-
-The signing key proves origin under the key's trust assumptions, not truth. The receipt states what facts were recorded and which policy digests were applied. A verifier who trusts the key and obtains a pinned checkpoint can check the signature, the chain, and the recomputation. A verifier without a pinned checkpoint cannot distinguish a truncated ledger from an originally shorter one.
+Replay alone proves the decision step. It does not prove extraction from raw traffic was correct. With the optional encrypted transcript store and `replay --recompute-facts`, facts are re-extracted from the decrypted raw frames with the same code as the gate, using context stored in each transcript record, and the digests are compared before replay.
 
 ## Durability and fail-closed behavior
 
-Protected actions are deny, require-approval, approval or declassification, privileged calls, write calls, exec calls, net calls, and egress. They are recorded by write-ahead append and fsync before forwarding or returning. If the ledger write fails on a protected action, the action blocks with `LEDGER_UNAVAILABLE`.
-
-Benign allowlisted traffic is buffered in a bounded queue with backpressure and is never silently dropped. Degraded mode is explicit only, with receipts marked `enforcing:false` and `degraded:true`. Fail-open is allowed only for optional analyzer evidence, recorded as `analyzer_failure`. Oversize messages above the default cap of 4 MiB receive a JSON-RPC error and are never silently passed. Cancellation is forwarded, and the pending decision is resolved deterministically.
+Protected actions are appended with fsync before forwarding or returning. If the ledger write fails in enforce mode, the action blocks with `LEDGER_UNAVAILABLE`. Oversize messages receive a JSON-RPC error and are not forwarded. Observe mode records failures as warnings and never claims enforcing behavior. Analyzer failures are optional evidence only and are recorded as `analyzer_failure`.
 
 ## Why local-first
 
-The policy boundary belongs where the MCP transport is. MCPProof runs locally, next to the client and servers it mediates. Policy, registry, lockfile, ledger, and signing material remain under the local operator's control. The evaluator has no network dependency. Decisions remain reproducible and verifiable offline. The target artifact is a single Go binary, so the enforcement point can sit in the MCP path without a hosted control plane.
-
-A remote policy service would add a network dependency, another trust boundary, and availability coupling to every tool call. Local-first keeps failure local and explicit. The local operator owns the policy, the registry, and the approval method. The receipts make that ownership auditable after the fact.
+The policy boundary belongs where the MCP transport is. MCPProof runs beside the client and servers; policy, registry, lock file, ledger and signing material stay under the local operator's control. The evaluator has no network dependency and verification works offline. The target artifact is a single Go binary, so the enforcement point needs no hosted control plane or extra availability dependency.
 
 ## What would falsify the thesis
 
-The thesis is a security claim, not a statement of intent. It is falsified by a reproducible finding, within the stated scope and assumptions, that one of the following holds:
+Within the stated scope and assumptions, a reproducible finding that any of these holds:
 
-- I1: a drifted, changed, or new tool call is forwarded without re-approval, or the denial is not recorded.
-- I2: a registered value reaches a mediated egress sink through a protocol-visible field without a recorded, scoped, unexpired approval, or a raw registered value appears in the ledger or a receipt.
-- I3: protocol-visible `tool_output` or `external_content` feeds a privileged write, shell, network, or other privileged tool without an approval gate.
-- I4: a destination parsed from protocol-visible arguments outside the policy allowlist is forwarded.
-- Determinism: identical recorded facts and digests produce different decisions, the evaluator depends on wall clock, network, randomness, or environment state, or replay reaches a different result from the original decision.
-- Fail-closed behavior: a protected action is forwarded or returned when its ledger write fails, an oversize message is silently passed, allowlisted traffic is silently dropped, or cancellation fails to resolve the pending decision deterministically.
-- Evidence integrity: a receipt or ledger entry present on disk is altered or reordered without the signing key and the change goes undetected, or a valid signed receipt records a decision that cannot be recomputed from its recorded facts.
+- I1: a changed or new tool call is forwarded without re-approval, or the denial is not recorded.
+- I2: a registered value reaches a mediated egress sink through a protocol-visible field without a valid recorded approval, or a raw registered value appears in receipts or the ledger.
+- I3: untrusted content feeds a privileged tool without an approval gate.
+- I4: a destination outside the policy allowlist is forwarded.
+- Determinism: identical recorded facts and digests produce different decisions, the evaluator depends on external state, or replay reaches a different result.
+- Fail-closed behavior: a protected action is forwarded after a ledger failure, an oversize message is passed, or cancellation fails to resolve deterministically.
+- Evidence integrity: an edited or reordered ledger entry goes undetected without the signing key, or a valid signed receipt records a decision that cannot be recomputed from its recorded facts.
 
-Counterexamples that require a declared out-of-scope capability do not falsify the thesis. Paraphrased or encoded exfiltration of unregistered text, direct host filesystem or network exfiltration by an unsandboxed server, a compromised host holding the signing key or registry, and a malicious OS-level client are limits of the claim, not counterexamples to the four invariants.
+Paraphrased or encoded exfiltration of unregistered text, direct host exfiltration by an unsandboxed server, a compromised host holding the signing key or registry, and a malicious OS-level client are limits of the claim, not counterexamples.
 
 ## Non-goals
 
-- Preventing prompt injection at the model layer, model alignment, jailbreak prevention, and content policy.
-- Semantic data loss prevention, or semantic information-flow control over arbitrary model content.
-- Host or container sandboxing. That work is complementary and outside MCPProof.
+- Preventing prompt injection at the model layer, alignment or content policy.
+- Semantic data loss prevention or semantic information-flow control over arbitrary model text.
+- Host or container sandboxing.
 - Verifying the human identity behind an approval.
-- Credential brokering and full package provenance.
+- Credential brokering or full package provenance.
 - Mediating servers that are not behind MCPProof.
-- External checkpoint anchoring, or proving ledger completeness without a pinned checkpoint.
+- External checkpoint anchoring or proving completeness without a pinned checkpoint.
 - Proving that a permitted action is safe.
 
-## What we do not claim
+## Limitations carried in receipts
 
-MCPProof does not claim that a permitted action is safe. Receipts never say "safe"; they state decision D was produced under policy digest P over recorded facts, and that registered values did not reach an egress sink without recorded approval.
-
-- We do not claim semantic understanding of arbitrary model text, or coverage of paraphrased or encoded exfiltration.
-- We do not claim that a server behind MCPProof is sandboxed or unable to exfiltrate outside MCP traffic.
-- We do not claim that local approval proves a human identity.
-- We do not claim that a signed local ledger is complete or free of rollback without a pinned checkpoint.
-- We do not claim that server annotations are trustworthy.
-- We do not claim that audit-only or observe modes enforce blocking policy.
-
-## Receipt limitations
-
-Receipts carry machine-readable limits in `limitations[]`. At minimum:
-
-- `registered_values_only`, `protocol_visible_fields_only`: no semantic understanding of arbitrary model text; paraphrased or encoded exfiltration is not covered; no semantic IFC over arbitrary model content.
-- `mediation_only_mcp_traffic`: MCPProof mediates MCP traffic only. A server with unrestricted host filesystem or network access can exfiltrate outside MCPProof unless separately sandboxed. Host and container sandboxing are complementary and out of scope.
-- `local_approval_not_identity`: local approval records attest to the local approval method, such as TTY confirmation by the local OS user, not a verified human identity.
-- `no_anti_truncation_without_pinned_checkpoint`: a locally signed hash chain and Merkle checkpoint prove integrity and order of what is present, not completeness or anti-truncation. Only client-side checkpoint pinning, or an external anchor, detects rollback or truncation, and only relative to the pinned checkpoint. External anchoring is out of scope.
-
-Copyright 2026 AuditScan.sh. Licensed under Apache-2.0.
+- `registered_values_only`, `protocol_visible_fields_only`: only literal registered values in inspected fields are covered; paraphrased, encoded or unregistered data is not.
+- `mediation_only_mcp_traffic`: servers with unrestricted host access can exfiltrate outside MCP traffic unless separately sandboxed.
+- `local_approval_not_identity`: approval records the local method, such as TTY confirmation, not a verified person.
+- `no_anti_truncation_without_pinned_checkpoint`: a local chain and checkpoint prove integrity and order of what is present; rollback or truncation detection needs a pin held outside the ledger's write scope.

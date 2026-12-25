@@ -91,6 +91,4 @@ four hint flags.
 
 ## Scope
 
-These fixtures are benign reference servers for conformance and development
-work. Attack and benign corpora live separately under `fixtures/zoo/` (not
-created yet).
+These are benign reference servers for conformance tests and local development. Attack and benign evaluation cases live in `eval/corpus/v1.json`, not here.
