@@ -668,7 +668,13 @@ function referencesCredentialPath(value) {
     return true
   }
   for (const token of value.split(/[\s"'`=,;:()[\]{}|&<>]+/)) {
-    const cleaned = token.replace(/^[\s"'`]+|[\s"'`]+$/g, "")
+    let start = 0
+    let end = token.length
+    const trimChar = (ch) =>
+      ch === '"' || ch === "'" || ch === "`" || /\s/.test(ch)
+    while (start < end && trimChar(token[start])) start++
+    while (end > start && trimChar(token[end - 1])) end--
+    const cleaned = token.slice(start, end)
     if (cleaned && isSensitiveFilePath(cleaned)) return true
   }
   return false
