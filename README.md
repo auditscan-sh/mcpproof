@@ -30,6 +30,8 @@ No model calls in the decision path. No remote policy service required.
 
 **Pre-alpha:** Core functionality is implemented and tested. Independent security review and a stable release are still pending. See [implementation status](docs/STATUS.md).
 
+For a walkthrough and example workflow, read the [MCPProof practice guide](https://auditscan.sh/guides/mcpproof.html).
+
 <div align="center">
 <img src="assets/arch.png" width="850" alt="MCPProof architecture">
 </div>
