@@ -18,6 +18,8 @@ func runLock(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var yes, update, asJSON bool
 	timeout := mcpclient.DefaultTimeout
 	var protocolVersion string
+	var serverURL string
+	var headerParts []string
 
 	defs := map[string]flagDef{
 		"--lock":             stringFlagTo(&lockPath, checkNonEmpty("--lock")),
@@ -26,6 +28,8 @@ func runLock(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		"--update":           boolFlagTo(&update),
 		"--timeout":          durationFlagTo(&timeout),
 		"--protocol-version": stringFlagTo(&protocolVersion, checkNonEmpty("--protocol-version")),
+		"--url":              stringFlagTo(&serverURL, nil),
+		"--header":           appendFlagTo(&headerParts, nil),
 		"--json":             boolFlagTo(&asJSON),
 	}
 	parsed, err := parseFlags(args, defs, true)
@@ -36,10 +40,29 @@ func runLock(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		writeLockUsage(stdout)
 		return exitSuccess
 	}
-	if len(parsed.command) == 0 || parsed.command[0] == "" {
-		return usageError(stderr, "lock", errors.New("missing server command"), writeLockUsage)
+	serverURL = strings.TrimSpace(serverURL)
+	if serverURL != "" && len(parsed.command) > 0 {
+		return usageError(stderr, "lock", errors.New("use either --url or a server command, not both"), writeLockUsage)
 	}
-	command := parsed.command
+	if serverURL == "" && (len(parsed.command) == 0 || parsed.command[0] == "") {
+		return usageError(stderr, "lock", errors.New("missing server command or --url"), writeLockUsage)
+	}
+	var command []string
+	if serverURL == "" {
+		command = parsed.command
+	}
+	var headers map[string]string
+	if len(headerParts) > 0 {
+		headers = map[string]string{}
+		for _, part := range headerParts {
+			name, value, ok := strings.Cut(part, ":")
+			name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+			if !ok || name == "" || value == "" || strings.ContainsAny(name, "\r\n") || strings.ContainsAny(value, "\r\n") {
+				return usageError(stderr, "lock", errors.New("--header must be Name: Value"), writeLockUsage)
+			}
+			headers[name] = value
+		}
+	}
 
 	serverID := strings.TrimSpace(id)
 	fail := func(err error) int {
@@ -63,6 +86,8 @@ func runLock(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	manifest, err := mcpclient.Fetch(context.Background(), mcpclient.Options{
 		Command:         command,
+		URL:             serverURL,
+		Headers:         headers,
 		Timeout:         timeout,
 		ProtocolVersion: protocolVersion,
 		Stderr:          stderr,
@@ -89,8 +114,6 @@ func runLock(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	serverID = resolvedID
 
 	newEntry := lockfile.Server{
-		Transport: "stdio",
-		Command:   command[0],
 		Identity: lock.Identity{
 			ServerName:       manifest.ServerName,
 			ServerVersion:    manifest.ServerVersion,
@@ -98,8 +121,15 @@ func runLock(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		},
 		Tools: hashes,
 	}
-	if len(command) > 1 {
-		newEntry.Args = append([]string(nil), command[1:]...)
+	if serverURL != "" {
+		newEntry.Transport = "http_streamable"
+		newEntry.URL = serverURL
+	} else {
+		newEntry.Transport = "stdio"
+		newEntry.Command = command[0]
+		if len(command) > 1 {
+			newEntry.Args = append([]string(nil), command[1:]...)
+		}
 	}
 
 	toolCount := len(hashes)
@@ -198,14 +228,18 @@ func approvalSummary(serverID string, srv lockfile.Server, drifts []lock.Classif
 
 func writeLockUsage(w io.Writer) {
 	fmt.Fprintf(w, `usage: mcpproof lock [flags] -- <command> [args...]
+       mcpproof lock --url URL [flags]
 
-Run an MCP stdio server, pin its identity and tool hashes in the lock file,
-and record approval. An existing entry is only replaced when --update is
-given and the live manifest differs from the locked one.
+Run an MCP stdio server or connect to a Streamable HTTP MCP endpoint, pin
+its identity and tool hashes in the lock file, and record approval. An
+existing entry is only replaced when --update is given and the live manifest
+differs from the locked one.
 
 Flags:
   --lock PATH                 Lock file to update (default %q)
   --id ID                     Server id to record (default: manifest server name)
+  --url URL                   Streamable HTTP MCP endpoint instead of a command
+  --header "Name: Value"      Repeatable HTTP header for --url
   --yes                       Approve without prompting
   --update                    Re-approve and replace a changed server entry
   --timeout DURATION          Live fetch deadline (default %s)

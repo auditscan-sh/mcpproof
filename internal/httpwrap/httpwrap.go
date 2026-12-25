@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -44,8 +45,9 @@ type Server struct {
 	logger     io.Writer
 	client     *http.Client
 
-	mu   sync.Mutex
-	addr string
+	mu     sync.Mutex
+	addr   string
+	postMu sync.Mutex
 }
 
 var hopHeaders = map[string]bool{
@@ -248,7 +250,36 @@ func firstReplyOrNil(act gate.Action) [][]byte {
 	return nil
 }
 
+func allowedOrigin(origin string) bool {
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "http" || u.Host == "" {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
 func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
+	if origin := r.Header.Get("Origin"); !allowedOrigin(origin) {
+		writeRPCError(w, http.StatusForbidden, -32600, "origin not allowed")
+		return
+	}
+	mediaType, _, merr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if merr != nil || !strings.EqualFold(mediaType, "application/json") {
+		writeRPCError(w, http.StatusUnsupportedMediaType, -32600, "Content-Type must be application/json")
+		return
+	}
+	// Serialize POST exchanges so JSON-RPC ids from concurrent HTTP clients
+	// cannot collide in the shared gate pending table.
+	s.postMu.Lock()
+	defer s.postMu.Unlock()
 	limit := int64(s.maxBytes)
 	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
@@ -338,10 +369,7 @@ func (s *Server) relayJSONResponse(w http.ResponseWriter, resp *http.Response) {
 	}
 	msg, perr := wire.Parse(trimmed)
 	if perr != nil || msg == nil {
-		// Non-JSON-RPC body from upstream: relay unchanged.
-		w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
-		w.WriteHeader(resp.StatusCode)
-		_, _ = w.Write(append(trimmed, '\n'))
+		writeRPCError(w, http.StatusBadGateway, -32603, "upstream returned invalid JSON-RPC")
 		return
 	}
 	act, gerr := s.gate.HandleServer(append(append([]byte(nil), trimmed...), '\n'))
@@ -458,7 +486,17 @@ func (s *Server) relaySSE(w http.ResponseWriter, body io.Reader) error {
 				return err
 			}
 		} else if msg, perr := wire.Parse([]byte(payload)); perr != nil || msg == nil {
-			if err := writeOriginal(); err != nil {
+			trimmed := strings.TrimSpace(payload)
+			if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+				// JSON-like upstream events must be valid single JSON-RPC
+				// messages; never forward malformed batches or objects.
+				if _, err := io.WriteString(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"upstream returned invalid JSON-RPC\"}}\n\n"); err != nil {
+					return err
+				}
+				if flusher != nil {
+					flusher.Flush()
+				}
+			} else if err := writeOriginal(); err != nil {
 				return err
 			}
 		} else {

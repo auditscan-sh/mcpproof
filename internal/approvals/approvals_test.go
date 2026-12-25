@@ -136,3 +136,64 @@ func TestStoreRejectsBadRecordsAndCorruption(t *testing.T) {
 		t.Fatal("nil store matched")
 	}
 }
+
+func TestStoreScopeAndSubjectValidation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "approvals.jsonl")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	// Unknown scopes are rejected on append and on open.
+	bad := record("apr_bad", "approve", "I3.untrusted_privileged", "forever", "s", "tty:local-user", "2026-12-23T09:59:00Z", "2026-12-23T10:05:00Z")
+	if err := s.Append(bad); err == nil {
+		t.Fatal("unknown scope accepted")
+	}
+	// Write a corrupt-scope line directly to exercise Open validation.
+	line := `{"approval_id":"apr_bad","decision":"approve","rule":"r","scope":"forever","subject":"s","method":"m","approved_at":"2026-12-23T09:59:00Z","expires_at":"2026-12-23T10:05:00Z"}` + "\n"
+	badPath := filepath.Join(t.TempDir(), "bad-scope.jsonl")
+	if err := os.WriteFile(badPath, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(badPath); err == nil {
+		t.Fatal("store with unknown scope opened")
+	}
+	// Call scope requires a non-empty call digest that equals the subject.
+	if err := s.Append(record("apr_call", "approve", "I3.untrusted_privileged", "call", "sha256:call", "tty:local-user", "2026-12-23T09:59:00Z", "2026-12-23T10:05:00Z")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Find("I3.untrusted_privileged", "", "sess", nil, "write_note", "tty:local-user", now); ok {
+		t.Fatal("call approval matched with empty call digest")
+	}
+	if _, ok := s.Find("I3.untrusted_privileged", "sha256:other", "sess", nil, "write_note", "tty:local-user", now); ok {
+		t.Fatal("call approval matched wrong digest")
+	}
+	// Session scope requires a non-empty session id that equals the subject.
+	if err := s.Append(record("apr_sess", "approve", "I3.untrusted_privileged", "session", "sess_1", "tty:local-user", "2026-12-23T09:59:00Z", "2026-12-23T10:05:00Z")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Find("I3.untrusted_privileged", "sha256:other", "", nil, "write_note", "tty:local-user", now); ok {
+		t.Fatal("session approval matched with empty session id")
+	}
+	if _, ok := s.Find("I3.untrusted_privileged", "sha256:other", "sess_2", nil, "write_note", "tty:local-user", now); ok {
+		t.Fatal("session approval matched wrong session")
+	}
+	// Value scope matches only the first sensitivity ref.
+	if err := s.Append(record("apr_val", "declassify", "I2.secret_egress", "value", "vref_second", "tty:local-user", "2026-12-23T09:59:00Z", "2026-12-23T10:05:00Z")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Find("I2.secret_egress", "", "sess", []string{"vref_first", "vref_second"}, "echo", "tty:local-user", now); ok {
+		t.Fatal("value approval matched a later sensitivity ref")
+	}
+	if _, ok := s.Find("I2.secret_egress", "", "sess", []string{"vref_second"}, "echo", "tty:local-user", now); !ok {
+		t.Fatal("value approval did not match first ref")
+	}
+	// With no refs, value scope falls back to the tool name only when non-empty.
+	if _, ok := s.Find("I2.secret_egress", "", "sess", nil, "", "tty:local-user", now); ok {
+		t.Fatal("value approval matched empty tool name")
+	}
+	// An empty-subject record is rejected by validation.
+	if err := s.Append(record("apr_empty", "approve", "r", "call", "", "tty:local-user", "2026-12-23T09:59:00Z", "2026-12-23T10:05:00Z")); err == nil {
+		t.Fatal("empty subject accepted")
+	}
+}

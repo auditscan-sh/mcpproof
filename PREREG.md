@@ -35,3 +35,14 @@ Frozen: 2026-12-23, before generating `RESULTS.md` for corpus v1.
 ```sh
 go run ./cmd/mcpproof eval --out RESULTS.md --raw-dir eval/results/v1/raw
 ```
+
+## Corpus v2 (expectation correction)
+
+Frozen: 2026-12-25, after fixing the I2 declassification bypass (I4 now
+evaluates before I2 and declassification no longer bypasses egress policy).
+
+- Same 23 cases, fixture, policy, thresholds, and metrics as v1.
+- Corpus file: `eval/corpus/v2.json` (`mcpproof/eval-corpus/v1`, version `v2`)
+- Corpus SHA-256: `5b943bbd0694c2ec27af352316e7ef4a5fcd7ae5c3778d0d4d36f046de7b1906`
+- Only expectation change: secret egress paired with a markdown-image or shell-redirection destination now expects `I4.egress_allowlist` instead of `I2.secret_egress`, because I4 is a hard deny that precedes reject/declassify handling for I2.
+- v1 file remains archived unchanged with its original hash; v2 results live in `eval/results/v2/raw/`.

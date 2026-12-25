@@ -56,7 +56,9 @@ func (g *Gate) approvalSubject(f facts.Facts, tool string) string {
 
 func (g *Gate) redactFrame(frame []byte) ([]byte, error) {
 	var msg map[string]any
-	if err := json.Unmarshal(frame, &msg); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(frame))
+	dec.UseNumber()
+	if err := dec.Decode(&msg); err != nil {
 		return nil, err
 	}
 	params, ok := msg["params"].(map[string]any)

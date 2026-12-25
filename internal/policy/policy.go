@@ -4,9 +4,11 @@
 package policy
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"regexp"
@@ -100,10 +102,20 @@ func Load(path string) (*Policy, error) {
 	return Parse(data)
 }
 
-// Parse decodes and validates policy bytes.
+// Parse decodes and validates policy bytes. Unknown fields are rejected so a
+// typo cannot silently weaken a policy. YAML and JSON inputs are both accepted.
 func Parse(data []byte) (*Policy, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
 	var p Policy
-	if err := yaml.Unmarshal(data, &p); err != nil {
+	if err := dec.Decode(&p); err != nil {
+		return nil, fmt.Errorf("policy: parse: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("policy: parse: multiple documents are not supported")
+		}
 		return nil, fmt.Errorf("policy: parse: %w", err)
 	}
 	if p.Tools == nil {
@@ -236,10 +248,14 @@ func (p *Policy) Digest() (string, error) {
 }
 
 // Outcome is the deterministic policy result for one facts document.
+// Declassifiable is true only for an I2 secret-egress denial whose base
+// decision would otherwise allow the call, so the gate may request a
+// declassification approval; it is false when I2 fails closed over I3.
 type Outcome struct {
-	Decision     string
-	MatchedRules []string
-	Reason       string
+	Decision       string
+	MatchedRules   []string
+	Reason         string
+	Declassifiable bool
 }
 
 // Evaluate applies the four built-in invariants, optional redaction, any
@@ -254,30 +270,36 @@ func Evaluate(p *Policy, f facts.Facts) Outcome {
 		return Outcome{Decision: "deny", MatchedRules: []string{"I1.manifest_drift"}, Reason: "manifest drift: " + strings.Join(f.Drift.Kinds, ", ")}
 	}
 
-	// I2. Registered secret to egress is denied unless a prior valid approval
-	// declassifies it, or redaction is enabled and the call is otherwise allowed.
-	secretEgress := len(f.SensitivityRefs) > 0 && len(f.EgressExtractions) > 0 && !hasValidApproval(p, f, "I2.secret_egress", f.SensitivityRefs)
-	redactEnabled := p.Redaction != nil && p.Redaction.Enabled
-	if secretEgress && !redactEnabled {
-		return Outcome{Decision: "deny", MatchedRules: []string{"I2.secret_egress"}, Reason: "registered value paired with egress"}
-	}
-
 	// I4. Egress outside allowlist = deny; plus configured link/shell/private rules.
 	if out, denied := checkEgress(p, f); denied {
 		return out
 	}
+
+	// I2. Registered secret to egress is denied unless a prior valid approval
+	// declassifies it, or redaction is enabled and the rest of the policy would
+	// otherwise allow the call. Evaluate the rest of the policy first so a hard
+	// deny, default deny, or I3 requirement is never bypassed by declassification
+	// or redaction.
 	base := evaluateAfterEgress(p, f)
+	secretEgress := len(f.SensitivityRefs) > 0 && len(f.EgressExtractions) > 0 && !hasValidApproval(p, f, "I2.secret_egress", f.SensitivityRefs)
 	if !secretEgress {
 		return base
 	}
 	switch base.Decision {
 	case "allow":
-		return Outcome{Decision: "redact", MatchedRules: []string{"I2.secret_egress"}, Reason: "registered value redacted before egress"}
-	case "redact", "deny":
+		if p.Redaction != nil && p.Redaction.Enabled {
+			return Outcome{Decision: "redact", MatchedRules: []string{"I2.secret_egress"}, Reason: "registered value redacted before egress"}
+		}
+		return Outcome{Decision: "deny", MatchedRules: []string{"I2.secret_egress"}, Reason: "registered value paired with egress", Declassifiable: true}
+	case "require_approval":
+		if len(base.MatchedRules) > 0 && strings.HasPrefix(base.MatchedRules[0], "I3.") {
+			// Approval of I3 would forward the raw value, so fail closed.
+			return Outcome{Decision: "deny", MatchedRules: []string{"I2.secret_egress"}, Reason: "registered value paired with egress; I3 approval would forward the raw value"}
+		}
 		return base
 	default:
-		// Approval of another rule would forward the raw value, so fail closed.
-		return Outcome{Decision: "deny", MatchedRules: []string{"I2.secret_egress"}, Reason: "registered value paired with egress; redaction requires an otherwise allowed call"}
+		// Rule deny and default deny win over I2 declassification/redaction.
+		return base
 	}
 }
 
@@ -354,25 +376,24 @@ func hasValidApproval(p *Policy, f facts.Facts, rule string, refs []string) bool
 		}
 		switch a.Scope {
 		case "call":
-			if f.CallDigest == "" || a.Subject != f.CallDigest {
+			if f.CallDigest == "" || a.Subject == "" || a.Subject != f.CallDigest {
 				continue
 			}
 		case "session":
-			if f.SessionID == "" || a.Subject != f.SessionID {
+			if f.SessionID == "" || a.Subject == "" || a.Subject != f.SessionID {
 				continue
 			}
-		}
-		if a.Scope == "value" {
-			matchedRef := false
-			for _, r := range refs {
-				if a.Subject == r || strings.Contains(a.DeclassifiedRule, r) {
-					matchedRef = true
-					break
-				}
+		case "value":
+			expected := derefTool(f.ToolName)
+			if len(refs) > 0 {
+				expected = refs[0]
 			}
-			if !matchedRef {
+			if expected == "" || a.Subject == "" || a.Subject != expected {
 				continue
 			}
+		default:
+			// Unknown scopes never match.
+			continue
 		}
 		approved, err1 := time.Parse(time.RFC3339, a.ApprovedAt)
 		expires, err2 := time.Parse(time.RFC3339, a.ExpiresAt)

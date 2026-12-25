@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "auditscan/skill-report/v1",
+  "title": "AuditScan skill or MCP inspection report v1",
+  "description": "Advisory capability and static evidence report. No binary malicious/safe verdict. Production AuditScan reports carry meta, rules_version, and a signature object {keyid, alg, signature, canonicalization}; legacy/local reports may use an empty or base64 string signature.",
+  "type": "object",
+  "required": ["schema", "report_id", "generated_at", "scanner_version", "target", "risk", "summary", "capabilities", "findings", "limitations", "signature"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "auditscan/skill-report/v1" },
+    "report_id": { "type": "string", "minLength": 1 },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "scanner_version": { "type": "string", "minLength": 1 },
+    "target": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["skill", "mcp-server", "local-directory", "remote", "other"] },
+            "name": { "type": "string" },
+            "path": { "type": "string" },
+            "digest": { "$ref": "#/$defs/sha256Digest" },
+            "identity_digest": { "$ref": "#/$defs/sha256Digest" },
+            "version": { "type": "string" },
+            "source_url": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "risk": { "enum": ["low", "medium", "high", "unknown"] },
+    "summary": { "type": "string", "minLength": 1 },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "present", "severity", "summary"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "$ref": "#/$defs/capability" },
+          "present": { "type": "boolean" },
+          "severity": { "enum": ["low", "medium", "high"] },
+          "summary": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "capability", "severity", "file", "line", "column", "rule_id", "message", "evidence_excerpt"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "capability": { "$ref": "#/$defs/capability" },
+          "severity": { "enum": ["low", "medium", "high"] },
+          "file": { "type": "string", "minLength": 1 },
+          "line": { "type": "integer", "minimum": 1 },
+          "column": { "type": "integer", "minimum": 0 },
+          "rule_id": { "type": "string", "minLength": 1 },
+          "message": { "type": "string", "minLength": 1 },
+          "evidence_excerpt": { "type": "string" }
+        }
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "canonicalization": { "const": "json-sorted-utf8-v1" },
+        "content_digest": { "$ref": "#/$defs/sha256Digest" },
+        "files_scanned": { "type": "integer", "minimum": 0 },
+        "verdict": { "const": "capability-evidence-only" }
+      }
+    },
+    "rules_version": { "type": "string", "minLength": 1 },
+    "signature": {
+      "oneOf": [
+        { "type": "string" },
+        {
+          "type": "object",
+          "required": ["signature"],
+          "additionalProperties": false,
+          "properties": {
+            "keyid": { "type": "string", "minLength": 1 },
+            "key_id": { "type": "string", "minLength": 1 },
+            "alg": { "enum": ["ed25519", "Ed25519"] },
+            "canonicalization": { "const": "json-sorted-utf8-v1" },
+            "signature": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "sha256Digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "capability": {
+      "enum": [
+        "env_read",
+        "credential_file_access",
+        "shell_exec",
+        "network_egress",
+        "filesystem_write",
+        "package_install",
+        "process_spawn",
+        "hidden_instructions",
+        "obfuscated_content",
+        "other"
+      ]
+    }
+  }
+}

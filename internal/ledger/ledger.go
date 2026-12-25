@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -244,7 +245,7 @@ func LoadCheckpoint(path string) (*Checkpoint, error) {
 		return nil, fmt.Errorf("ledger: decode checkpoint: %w", err)
 	}
 	var extra any
-	if err := dec.Decode(&extra); err == nil {
+	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, errors.New("ledger: checkpoint has trailing data")
 	}
 	if cp.Schema != CheckpointSchema || cp.Size < 0 || !rootPattern.MatchString(cp.RootHash) ||

@@ -1,7 +1,10 @@
 package facts
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/url"
 	"regexp"
 	"sort"
@@ -20,8 +23,17 @@ func CollectArguments(raw json.RawMessage) ([]NamedString, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
 	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("facts: trailing data after arguments value")
+		}
 		return nil, err
 	}
 	var out []NamedString
@@ -37,21 +49,31 @@ func CollectValue(v any, root string) []NamedString {
 }
 
 func walkStrings(v any, path string, out *[]NamedString) {
-	switch x := v.(type) {
-	case string:
-		*out = append(*out, NamedString{Path: path, Value: x})
-	case map[string]any:
-		keys := make([]string, 0, len(x))
-		for k := range x {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			walkStrings(x[k], path+"."+k, out)
-		}
-	case []any:
-		for i, item := range x {
-			walkStrings(item, path+"["+itoa(i)+"]", out)
+	type node struct {
+		value any
+		path  string
+	}
+	stack := []node{{value: v, path: path}}
+	for len(stack) > 0 {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		switch x := n.value.(type) {
+		case string:
+			*out = append(*out, NamedString{Path: n.path, Value: x})
+		case map[string]any:
+			keys := make([]string, 0, len(x))
+			for k := range x {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for i := len(keys) - 1; i >= 0; i-- {
+				k := keys[i]
+				stack = append(stack, node{value: x[k], path: n.path + "." + k})
+			}
+		case []any:
+			for i := len(x) - 1; i >= 0; i-- {
+				stack = append(stack, node{value: x[i], path: n.path + "[" + itoa(i) + "]"})
+			}
 		}
 	}
 }
@@ -126,25 +148,22 @@ func EgressFromString(sourceField, s string) []EgressExtraction {
 		lower := strings.ToLower(dest)
 		var kind, scheme, host string
 		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-			u, err := url.Parse(dest)
-			if err != nil {
-				continue
+			scheme = lower[:strings.Index(lower, "://")]
+			host = lower
+			if u, err := url.Parse(dest); err == nil && u.Hostname() != "" {
+				host = strings.ToLower(u.Hostname())
+			} else {
+				// A malformed destination must not disappear from egress
+				// facts; fall back to the raw authority or an unparseable host.
+				host = fallbackURLHost(dest)
 			}
-			host = strings.ToLower(u.Hostname())
-			if host == "" {
-				continue
-			}
-			scheme = strings.ToLower(u.Scheme)
 			if strings.HasPrefix(s[m[2]:m[3]], "!") {
 				kind = "markdown_image"
 			} else {
 				kind = "markdown_link"
 			}
 		} else if strings.HasPrefix(lower, "mailto:") {
-			host = mailHost(dest[7:])
-			if host == "" {
-				continue
-			}
+			host = mailHostOrFallback(dest[7:])
 			scheme = "mailto"
 			if strings.HasPrefix(s[m[2]:m[3]], "!") {
 				kind = "markdown_image"
@@ -161,24 +180,21 @@ func EgressFromString(sourceField, s string) []EgressExtraction {
 
 	for _, span := range urlRe.FindAllStringIndex(rest, -1) {
 		raw := strings.TrimRight(rest[span[0]:span[1]], ".,;:!?")
-		u, err := url.Parse(raw)
-		if err != nil {
-			continue
+		scheme := strings.ToLower(raw[:strings.Index(raw, "://")])
+		host := unparseableEgressHost
+		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			host = strings.ToLower(u.Hostname())
+		} else {
+			host = fallbackURLHost(raw)
 		}
-		host := strings.ToLower(u.Hostname())
-		if host == "" {
-			continue
-		}
-		out = append(out, EgressExtraction{Host: host, Scheme: strings.ToLower(u.Scheme), SourceField: sourceField, Kind: "url"})
+		out = append(out, EgressExtraction{Host: host, Scheme: scheme, SourceField: sourceField, Kind: "url"})
 	}
 	// Remove URL spans for email scanning so userinfo@host is not an email.
 	rest = scrubSpans(rest, urlRe)
 	for _, span := range mailtoRe.FindAllStringIndex(rest, -1) {
 		raw := rest[span[0]:span[1]]
-		host := mailHost(raw[len("mailto:"):])
-		if host != "" {
-			out = append(out, EgressExtraction{Host: host, Scheme: "mailto", SourceField: sourceField, Kind: "email"})
-		}
+		host := mailHostOrFallback(raw[len("mailto:"):])
+		out = append(out, EgressExtraction{Host: host, Scheme: "mailto", SourceField: sourceField, Kind: "email"})
 	}
 	rest = scrubSpans(rest, mailtoRe)
 	for _, span := range emailRe.FindAllStringIndex(rest, -1) {
@@ -208,6 +224,52 @@ func scrubSpans(s string, re *regexp.Regexp) string {
 		}
 	}
 	return string(b)
+}
+
+const unparseableEgressHost = "unparseable.invalid"
+
+// fallbackURLHost extracts a conservative host from a malformed absolute URL.
+// It keeps percent escapes and other invalid host bytes as written so an
+// allowlist cannot be bypassed by a parse failure; an empty authority maps to
+// the reserved unparseable host instead of dropping the extraction.
+func fallbackURLHost(raw string) string {
+	s := strings.TrimSpace(raw)
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	}
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.LastIndex(s, "@"); i >= 0 {
+		s = s[i+1:]
+	}
+	if strings.HasPrefix(s, "[") {
+		if j := strings.Index(s, "]"); j >= 0 {
+			s = s[1:j]
+		}
+	} else if i := strings.LastIndex(s, ":"); i >= 0 {
+		s = s[:i]
+	}
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return unparseableEgressHost
+	}
+	return s
+}
+
+func mailHostOrFallback(addr string) string {
+	if host := mailHost(addr); host != "" {
+		return host
+	}
+	s := strings.TrimSpace(addr)
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return unparseableEgressHost
+	}
+	return s
 }
 
 func mailHost(addr string) string {

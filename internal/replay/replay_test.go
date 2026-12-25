@@ -44,12 +44,17 @@ type replayer struct {
 
 func newReplayer(t *testing.T) *replayer {
 	t.Helper()
+	return newReplayerWithPolicy(t, replayPolicyYAML)
+}
+
+func newReplayerWithPolicy(t *testing.T, policyYAML string) *replayer {
+	t.Helper()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	reg, err := registry.Parse([]byte(replayRegistryDoc), key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pol, err := policy.Parse([]byte(replayPolicyYAML))
+	pol, err := policy.Parse([]byte(policyYAML))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +92,15 @@ func (r *replayer) facts(tool string, trust facts.Trust) facts.Facts {
 
 func (r *replayer) add(decision string, rules []string, f facts.Facts, approval *evidence.ApprovalRef) evidence.DecisionEntry {
 	r.t.Helper()
+	return r.addMutated(decision, rules, f, approval, nil)
+}
+
+// addMutated builds a signed ledger entry and optionally mutates the receipt
+// after it is populated from facts but before signing. Mutating facts-bound
+// fields this way produces a cryptographically valid receipt that disagrees
+// with its own recorded facts.
+func (r *replayer) addMutated(decision string, rules []string, f facts.Facts, approval *evidence.ApprovalRef, mutate func(*evidence.Receipt)) evidence.DecisionEntry {
+	r.t.Helper()
 	r.seq++
 	factsJSON, _ := json.Marshal(f)
 	receipt := &evidence.Receipt{
@@ -112,6 +126,9 @@ func (r *replayer) add(decision string, rules []string, f facts.Facts, approval 
 		Mode:              "enforce",
 	}
 	receipt.EventHash, _ = evidence.FactsEventHash(factsJSON)
+	if mutate != nil {
+		mutate(receipt)
+	}
 	if err := receipt.Sign(r.signer); err != nil {
 		r.t.Fatal(err)
 	}
@@ -200,7 +217,7 @@ func TestReplayApprovalScopeSubject(t *testing.T) {
 	}
 
 	// A value-scoped approval only backs the same value subject.
-	r2 := newReplayer(t)
+	r2 := newReplayerWithPolicy(t, strings.Replace(replayPolicyYAML, "scope: call", "scope: value", 1))
 	vref := &evidence.ApprovalRef{
 		ApprovalID: "apr_value", Scope: "value", Method: "tty:local-user",
 		ApprovedAt: "2026-12-23T10:00:00Z", ExpiresAt: "2026-12-23T10:01:00Z",
@@ -317,4 +334,210 @@ func TestReplayEmpty(t *testing.T) {
 		t.Fatalf("empty replay: %+v", sum)
 	}
 	_ = time.Now
+}
+
+func TestReplayPriorApprovalMustBeBackedByEarlierLedgerEvent(t *testing.T) {
+	r := newReplayer(t)
+	f := r.facts("read_note", facts.TrustUser)
+	f.SensitivityRefs = []string{"vref_0123456789ab"}
+	f.EgressExtractions = []facts.EgressExtraction{{Host: "api.example.com", Scheme: "https", SourceField: "arguments.url", Kind: "url"}}
+	// Forge approval state that would declassify I2.secret_egress and turn the
+	// deny into an allow. No approve/declassify receipt exists in the ledger.
+	f.ApprovalState.PriorApprovals = []facts.Approval{{
+		ApprovalID: "apr_forged", Scope: "call", Subject: f.CallDigest, Method: "tty:local-user",
+		ApprovedAt: "2026-12-23T10:00:00Z", ExpiresAt: "2026-12-23T10:01:00Z", DeclassifiedRule: "I2.secret_egress",
+	}}
+	r.add("allow", []string{"policy.tool"}, f, nil)
+	sum := r.run()
+	if sum.OK || sum.Unverifiable != 1 || sum.Matched != 0 || sum.Mismatched != 0 {
+		t.Fatalf("forged prior approval was trusted: %+v", sum)
+	}
+	if sum.Results[0].Status != StatusUnverifiable || !strings.Contains(sum.Results[0].Reason, "no earlier approval event") {
+		t.Fatalf("unexpected result: %+v", sum.Results[0])
+	}
+}
+
+func TestReplayPriorApprovalFactMustMatchLedgerEvent(t *testing.T) {
+	t.Run("tampered expiry", func(t *testing.T) {
+		r := newReplayer(t)
+		f := r.facts("write_note", facts.TrustToolOutput)
+		ref := &evidence.ApprovalRef{
+			ApprovalID: "apr_real", Scope: "call", Method: "tty:local-user",
+			ApprovedAt: "2026-12-23T10:00:00Z", ExpiresAt: "2026-12-23T10:01:00Z",
+		}
+		r.add("approve", []string{"I3.untrusted_privileged"}, f, ref)
+		f2 := f
+		f2.ApprovalState.PriorApprovals = []facts.Approval{{
+			ApprovalID: "apr_real", Scope: "call", Subject: f2.CallDigest, Method: "tty:local-user",
+			ApprovedAt: "2026-12-23T10:00:00Z", ExpiresAt: "2026-12-23T11:00:00Z",
+		}}
+		tamperedRef := *ref
+		tamperedRef.ExpiresAt = "2026-12-23T11:00:00Z"
+		r.add("allow", []string{"I3.untrusted_privileged"}, f2, &tamperedRef)
+		sum := r.run()
+		if sum.OK || sum.Events != 1 || sum.Unverifiable != 1 || sum.Results[1].Status != StatusUnverifiable {
+			t.Fatalf("tampered prior approval fact accepted: %+v", sum)
+		}
+		if !strings.Contains(sum.Results[1].Reason, "does not match its earlier approval event") {
+			t.Fatalf("unexpected reason: %q", sum.Results[1].Reason)
+		}
+	})
+	t.Run("value-scope first-ref mismatch in prior approval facts", func(t *testing.T) {
+		r := newReplayerWithPolicy(t, strings.Replace(replayPolicyYAML, "scope: call", "scope: value", 1))
+		f := r.facts("read_note", facts.TrustUser)
+		f.SensitivityRefs = []string{"vref_aaaaaaaaaaaa"}
+		f.EgressExtractions = []facts.EgressExtraction{{Host: "api.example.com", Scheme: "https", SourceField: "arguments.text", Kind: "url"}}
+		ref := &evidence.ApprovalRef{
+			ApprovalID: "apr_value", Scope: "value", Method: "tty:local-user",
+			ApprovedAt: "2026-12-23T10:00:00Z", ExpiresAt: "2026-12-23T10:01:00Z",
+			DeclassifiedRule: "I2.secret_egress",
+		}
+		r.add("declassify", []string{"I2.secret_egress"}, f, ref)
+		f2 := f
+		// The approval subject is now only the second ref, not the first ref
+		// that approvalValueSubject uses. Policy's hasValidApproval would match
+		// it by scanning refs, so replay must reject the prior approval fact.
+		f2.SensitivityRefs = []string{"vref_bbbbbbbbbbbb", "vref_aaaaaaaaaaaa"}
+		f2.ApprovalState.PriorApprovals = []facts.Approval{{
+			ApprovalID: "apr_value", Scope: "value", Subject: "vref_aaaaaaaaaaaa", Method: "tty:local-user",
+			ApprovedAt: "2026-12-23T10:00:00Z", ExpiresAt: "2026-12-23T10:01:00Z", DeclassifiedRule: "I2.secret_egress",
+		}}
+		r.add("allow", []string{"policy.tool"}, f2, nil)
+		sum := r.run()
+		if sum.OK || sum.Events != 1 || sum.Unverifiable != 1 || sum.Results[1].Status != StatusUnverifiable {
+			t.Fatalf("first-ref subject mismatch accepted: %+v", sum)
+		}
+		if !strings.Contains(sum.Results[1].Reason, "value-scoped") {
+			t.Fatalf("unexpected reason: %q", sum.Results[1].Reason)
+		}
+	})
+	t.Run("receipt approval ref differs from facts prior approval", func(t *testing.T) {
+		r := newReplayer(t)
+		f := r.facts("write_note", facts.TrustToolOutput)
+		ref := &evidence.ApprovalRef{
+			ApprovalID: "apr_real", Scope: "call", Method: "tty:local-user",
+			ApprovedAt: "2026-12-23T10:00:00Z", ExpiresAt: "2026-12-23T10:01:00Z",
+		}
+		r.add("approve", []string{"I3.untrusted_privileged"}, f, ref)
+		f2 := f
+		f2.ApprovalState.PriorApprovals = []facts.Approval{{
+			ApprovalID: "apr_real", Scope: "call", Subject: f2.CallDigest, Method: "tty:local-user",
+			ApprovedAt: "2026-12-23T10:00:00Z", ExpiresAt: "2026-12-23T10:01:00Z",
+		}}
+		otherRef := *ref
+		otherRef.ExpiresAt = "2026-12-23T10:02:00Z"
+		r.add("allow", []string{"I3.untrusted_privileged"}, f2, &otherRef)
+		sum := r.run()
+		if sum.OK || sum.Unverifiable != 1 || sum.Results[1].Status != StatusUnverifiable {
+			t.Fatalf("approval_ref/facts mismatch accepted: %+v", sum)
+		}
+		if !strings.Contains(sum.Results[1].Reason, "approval_ref") {
+			t.Fatalf("unexpected reason: %q", sum.Results[1].Reason)
+		}
+	})
+}
+
+func TestReplayApprovalEventValidation(t *testing.T) {
+	baseRef := func() *evidence.ApprovalRef {
+		return &evidence.ApprovalRef{
+			ApprovalID: "apr_1", Scope: "call", Method: "tty:local-user",
+			ApprovedAt: "2026-12-23T10:00:00Z", ExpiresAt: "2026-12-23T10:01:00Z",
+		}
+	}
+	cases := []struct {
+		name string
+		ref  func() *evidence.ApprovalRef
+		want string
+	}{
+		{"scope mismatch", func() *evidence.ApprovalRef {
+			r := baseRef()
+			r.Scope = "session"
+			return r
+		}, "does not match policy"},
+		{"invalid scope", func() *evidence.ApprovalRef {
+			r := baseRef()
+			r.Scope = "forever"
+			return r
+		}, "invalid scope"},
+		{"empty approval id", func() *evidence.ApprovalRef {
+			r := baseRef()
+			r.ApprovalID = "  "
+			return r
+		}, "empty approval_id"},
+		{"invalid expires_at", func() *evidence.ApprovalRef {
+			r := baseRef()
+			r.ExpiresAt = "tomorrow"
+			return r
+		}, "invalid expires_at"},
+		{"expires before approved", func() *evidence.ApprovalRef {
+			r := baseRef()
+			r.ExpiresAt = "2026-12-23T09:59:59Z"
+			return r
+		}, "must be after"},
+		{"expires equals approved", func() *evidence.ApprovalRef {
+			r := baseRef()
+			r.ExpiresAt = r.ApprovedAt
+			return r
+		}, "must be after"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReplayer(t)
+			f := r.facts("write_note", facts.TrustToolOutput)
+			r.add("approve", []string{"I3.untrusted_privileged"}, f, tc.ref())
+			sum := r.run()
+			if sum.OK || sum.Events != 0 || sum.Unverifiable != 1 || sum.Results[0].Status != StatusUnverifiable {
+				t.Fatalf("invalid approval event accepted: %+v", sum)
+			}
+			if !strings.Contains(sum.Results[0].Reason, tc.want) {
+				t.Fatalf("reason %q does not contain %q", sum.Results[0].Reason, tc.want)
+			}
+		})
+	}
+	t.Run("duplicate approval id", func(t *testing.T) {
+		r := newReplayer(t)
+		f := r.facts("write_note", facts.TrustToolOutput)
+		ref := baseRef()
+		r.add("approve", []string{"I3.untrusted_privileged"}, f, ref)
+		r.add("approve", []string{"I3.untrusted_privileged"}, f, ref)
+		sum := r.run()
+		if sum.OK || sum.Events != 1 || sum.Unverifiable != 1 || sum.Results[1].Status != StatusUnverifiable {
+			t.Fatalf("duplicate approval_id accepted: %+v", sum)
+		}
+		if !strings.Contains(sum.Results[1].Reason, "duplicate approval_id") {
+			t.Fatalf("unexpected reason: %q", sum.Results[1].Reason)
+		}
+	})
+}
+
+func TestReplayReceiptFactsCrossChecks(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*evidence.Receipt)
+		want   string
+	}{
+		{"lock digest", func(r *evidence.Receipt) { r.LockDigest = "sha256:" + strings.Repeat("0", 64) }, "lock_digest"},
+		{"manifest digest", func(r *evidence.Receipt) { r.ManifestDigest = "sha256:" + strings.Repeat("0", 64) }, "manifest_digest"},
+		{"mode", func(r *evidence.Receipt) { r.Mode = "observe" }, "mode"},
+		{"timestamp", func(r *evidence.Receipt) { r.Timestamp = "2026-12-23T10:00:01Z" }, "timestamp"},
+		{"trust", func(r *evidence.Receipt) { r.LabelsSummary.Trust = facts.TrustExternalContent }, "trust"},
+		{"value refs", func(r *evidence.Receipt) { r.ValueRefs = []string{"vref_unexpected"} }, "value_refs"},
+		{"egress", func(r *evidence.Receipt) {
+			r.EgressExtractions = []facts.EgressExtraction{{Host: "evil.test", Scheme: "https", SourceField: "arguments.url", Kind: "url"}}
+		}, "egress_extractions"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReplayer(t)
+			f := r.facts("read_note", facts.TrustUser)
+			r.addMutated("allow", []string{"policy.tool"}, f, nil, tc.mutate)
+			sum := r.run()
+			if sum.OK || sum.Unverifiable != 1 || sum.Mismatched != 0 || sum.Results[0].Status != StatusUnverifiable {
+				t.Fatalf("receipt/facts mismatch accepted: %+v", sum)
+			}
+			if !strings.Contains(sum.Results[0].Reason, tc.want) {
+				t.Fatalf("reason %q does not contain %q", sum.Results[0].Reason, tc.want)
+			}
+		})
+	}
 }

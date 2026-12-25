@@ -508,6 +508,7 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 		rs, replayEntries, rerr := recompute.Recompute(recompute.Options{
 			Entries: entries, Policy: pol, Registry: reg, Lock: l, ServerID: srvID,
 			PolicyDigest: policyDigest, RegistryDigest: reg.Digest(), Records: bySeq,
+			PublicKey: pub,
 		})
 		if rerr != nil {
 			return fail(rerr)

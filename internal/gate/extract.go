@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -34,6 +35,40 @@ type ExtractContext struct {
 	RegistryDigest string
 	LockDigest     string
 	ManifestDigest string
+	// ToolsList carries pagination state for tools/list responses handled by a
+	// live gate. It is nil during transcript recomputation, where a single
+	// response is evaluated on its own.
+	ToolsList *ToolsListTracker
+}
+
+// ToolsListTracker accumulates validation state across a paginated tools/list
+// exchange. It is owned by one Gate and reset when a flow completes, fails, or
+// a new initial page starts.
+type ToolsListTracker struct {
+	Active         bool
+	Seen           map[string]lock.ToolHashes
+	Issued         map[string]struct{}
+	Used           map[string]struct{}
+	ExpectedCursor string
+	Pages          int
+}
+
+func newToolsListTracker() *ToolsListTracker {
+	t := &ToolsListTracker{}
+	t.reset()
+	return t
+}
+
+func (t *ToolsListTracker) reset() {
+	if t == nil {
+		return
+	}
+	t.Active = false
+	t.Seen = map[string]lock.ToolHashes{}
+	t.Issued = map[string]struct{}{}
+	t.Used = map[string]struct{}{}
+	t.ExpectedCursor = ""
+	t.Pages = 0
 }
 
 // ToolCallPlan is the extracted facts and outcome for one tools/call request.
@@ -50,23 +85,22 @@ type ToolCallPlan struct {
 	OK          bool
 }
 
-// ExtractToolCall builds facts for a tools/call request. OK is false when the
-// frame is not a well-formed call with a tool name and argument strings; such
-// frames are forwarded unchanged by the gate and produce no receipt.
+// ExtractToolCall builds facts for a tools/call request. A well-formed JSON-RPC
+// tools/call request always yields facts and a decision: non-object params,
+// missing or blank tool names, and unextractable arguments fail closed as an
+// invalid tool-call drift event rather than being forwarded without a decision.
+// OK is false only when msg is not a tools/call request (or the context is
+// missing policy/registry).
 func ExtractToolCall(ctx ExtractContext, msg *wire.Message) (ToolCallPlan, error) {
 	if ctx.Policy == nil || ctx.Registry == nil {
 		return ToolCallPlan{}, errors.New("gate: extract context missing policy or registry")
 	}
-	var params map[string]json.RawMessage
-	if msg == nil || len(msg.Params) == 0 || json.Unmarshal(msg.Params, &params) != nil {
+	if msg == nil || !msg.IsRequest() || msg.Method != "tools/call" {
 		return ToolCallPlan{}, nil
 	}
-	var toolName string
-	if rawName, ok := params["name"]; ok {
-		_ = json.Unmarshal(rawName, &toolName)
-	}
-	if strings.TrimSpace(toolName) == "" {
-		return ToolCallPlan{}, nil
+	params, toolName, ok := parseToolCallParams(msg.Params)
+	if !ok {
+		return invalidToolCallPlan(ctx, nil), nil
 	}
 	args := params["arguments"]
 
@@ -88,7 +122,8 @@ func ExtractToolCall(ctx ExtractContext, msg *wire.Message) (ToolCallPlan, error
 	stringsIn = append(stringsIn, facts.NamedString{Path: "name", Value: toolName})
 	argStrings, err := facts.CollectArguments(args)
 	if err != nil {
-		return ToolCallPlan{}, nil
+		name := toolName
+		return invalidToolCallPlan(ctx, &name), nil
 	}
 	stringsIn = append(stringsIn, argStrings...)
 
@@ -162,35 +197,221 @@ func ExtractToolCall(ctx ExtractContext, msg *wire.Message) (ToolCallPlan, error
 	}, nil
 }
 
+const (
+	// maxToolsListPages bounds a paginated tools/list exchange so a server
+	// cannot keep a flow open indefinitely.
+	maxToolsListPages = 256
+	// invalidToolCallKind is the documented invalid-listing drift kind reused
+	// for tool-call payloads that cannot be extracted and must fail closed.
+	invalidToolCallKind = "tool_list_invalid"
+)
+
+func parseToolCallParams(raw json.RawMessage) (map[string]json.RawMessage, string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, "", false
+	}
+	var params map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &params); err != nil || params == nil {
+		return nil, "", false
+	}
+	rawName, ok := params["name"]
+	if !ok {
+		return nil, "", false
+	}
+	var name string
+	if err := json.Unmarshal(rawName, &name); err != nil || strings.TrimSpace(name) == "" {
+		return nil, "", false
+	}
+	return params, name, true
+}
+
+func invalidToolCallPlan(ctx ExtractContext, toolName *string) ToolCallPlan {
+	prior := ctx.PriorApprovals
+	if prior == nil {
+		prior = []facts.Approval{}
+	}
+	trust := facts.JoinTrust(facts.TrustUser, ctx.Watermark)
+	drift := facts.Drift{Status: "drift", Kinds: []string{invalidToolCallKind}}
+	f := facts.Facts{
+		Schema:             facts.SchemaV1,
+		Mode:               ctx.Mode,
+		Operation:          "tools/call",
+		ToolName:           toolName,
+		Drift:              drift,
+		EffectClass:        "unclassified",
+		Privileged:         true,
+		Trust:              trust,
+		TrustInputs:        facts.TrustInputs{Arguments: facts.TrustUser, SessionWatermark: ctx.Watermark},
+		SensitivityRefs:    []string{},
+		SensitivityClasses: []string{},
+		EgressExtractions:  []facts.EgressExtraction{},
+		AnnotationFlip:     false,
+		ClockTS:            ctx.ClockTS,
+		ApprovalState:      facts.ApprovalState{PriorApprovals: prior},
+		SessionID:          ctx.SessionID,
+		PolicyDigest:       ctx.PolicyDigest,
+		RegistryDigest:     ctx.RegistryDigest,
+		LockDigest:         ctx.LockDigest,
+		ManifestDigest:     ctx.ManifestDigest,
+	}
+	outcome := policy.Evaluate(ctx.Policy, f)
+	name := ""
+	if toolName != nil {
+		name = *toolName
+	}
+	return ToolCallPlan{
+		Facts: f, Outcome: outcome, ToolName: name, EffectClass: "unclassified",
+		Trust: trust, ValueRefs: []string{}, Classes: []string{}, Egress: []facts.EgressExtraction{},
+		Drift: drift, OK: true,
+	}
+}
+
+func parseToolsListResult(raw json.RawMessage) ([]json.RawMessage, string, bool, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, "", false, false
+	}
+	var result struct {
+		Tools      []json.RawMessage `json:"tools"`
+		NextCursor json.RawMessage   `json:"nextCursor"`
+	}
+	if err := json.Unmarshal(trimmed, &result); err != nil || result.Tools == nil {
+		return nil, "", false, false
+	}
+	cursorRaw := bytes.TrimSpace(result.NextCursor)
+	if len(cursorRaw) == 0 || bytes.Equal(cursorRaw, []byte("null")) {
+		return result.Tools, "", false, true
+	}
+	var cursor string
+	if err := json.Unmarshal(cursorRaw, &cursor); err != nil {
+		return nil, "", false, false
+	}
+	if cursor == "" {
+		return result.Tools, "", false, true
+	}
+	return result.Tools, cursor, true, true
+}
+
+func classifiedKinds(classified []lock.ClassifiedDrift) []string {
+	kindsSet := map[string]struct{}{}
+	for _, c := range classified {
+		kindsSet[string(c.Kind)] = struct{}{}
+	}
+	kinds := sortedKeys(kindsSet)
+	if len(kinds) == 0 {
+		return []string{"tool_list_invalid"}
+	}
+	return kinds
+}
+
 // BuildToolsListEvent builds the drift-deny facts for a tools/list response.
-// OK is false when the response matches the locked manifest (no receipt).
+// OK is false when the response matches the locked manifest (no receipt) or is
+// a valid intermediate page of a paginated listing. Each page is validated
+// against the locked hashes immediately; a live gate accumulates pages and
+// requires the complete locked set on the final page. During transcript
+// recomputation ctx.ToolsList is nil and a final page is checked against the
+// whole locked snapshot.
 func BuildToolsListEvent(ctx ExtractContext, msg *wire.Message) (facts.Facts, []string, bool, error) {
 	if ctx.Policy == nil {
 		return facts.Facts{}, nil, false, errors.New("gate: extract context missing policy")
 	}
 	trust := facts.JoinTrust(ctx.Watermark, facts.TrustExternalContent)
 	inputs := facts.TrustInputs{SessionWatermark: ctx.Watermark, Content: facts.TrustExternalContent}
-	kinds := []string{"tool_list_invalid"}
-	var result struct {
-		Tools []json.RawMessage `json:"tools"`
+	deny := func(kinds []string) (facts.Facts, []string, bool, error) {
+		f := buildDenyFacts(ctx, "tools/list", kinds, trust, inputs)
+		return f, kinds, true, nil
 	}
-	if err := json.Unmarshal(msg.Result, &result); err == nil && result.Tools != nil {
-		if hashes, herr := lock.HashTools(result.Tools); herr == nil {
-			if liveSnap, serr := lock.NewSnapshot(ctx.Server.Identity, hashes); serr == nil {
-				classified := lock.Classify(ctx.LockedSnapshot, liveSnap)
-				if len(classified) == 0 {
-					return facts.Facts{}, nil, false, nil
-				}
-				kindsSet := map[string]struct{}{}
-				for _, c := range classified {
-					kindsSet[string(c.Kind)] = struct{}{}
-				}
-				kinds = sortedKeys(kindsSet)
-			}
+	if msg == nil {
+		return deny([]string{"tool_list_invalid"})
+	}
+	pageTools, nextCursor, hasNext, ok := parseToolsListResult(msg.Result)
+	if !ok {
+		return deny([]string{"tool_list_invalid"})
+	}
+	hashes, err := lock.HashTools(pageTools)
+	if err != nil {
+		return deny([]string{"tool_list_invalid"})
+	}
+
+	// Validate this page's tools individually against the locked hashes. Start
+	// from the locked snapshot so absent tools on a partial page are not
+	// reported as removals here.
+	pageLive := make(map[string]lock.ToolHashes, len(ctx.LockedSnapshot.Tools)+len(hashes))
+	for name, tool := range ctx.LockedSnapshot.Tools {
+		pageLive[name] = tool
+	}
+	for _, h := range hashes {
+		pageLive[h.Name] = h
+	}
+	pageSnap := lock.Snapshot{Identity: ctx.LockedSnapshot.Identity, Tools: pageLive}
+	if classified := lock.Classify(ctx.LockedSnapshot, pageSnap); len(classified) > 0 {
+		return deny(classifiedKinds(classified))
+	}
+
+	tr := ctx.ToolsList
+	if tr == nil {
+		// Standalone/recompute mode: an intermediate valid page produces no
+		// decision; a final page must contain every locked tool.
+		if hasNext {
+			return facts.Facts{}, nil, false, nil
 		}
+		finalSnap, serr := lock.NewSnapshot(ctx.LockedSnapshot.Identity, hashes)
+		if serr != nil {
+			return deny([]string{"tool_list_invalid"})
+		}
+		classified := lock.Classify(ctx.LockedSnapshot, finalSnap)
+		if len(classified) == 0 {
+			return facts.Facts{}, nil, false, nil
+		}
+		return deny(classifiedKinds(classified))
 	}
-	f := buildDenyFacts(ctx, "tools/list", kinds, trust, inputs)
-	return f, kinds, true, nil
+
+	if !tr.Active {
+		tr.reset()
+		return deny([]string{"tool_list_invalid"})
+	}
+	if tr.Seen == nil {
+		tr.Seen = map[string]lock.ToolHashes{}
+	}
+	for _, h := range hashes {
+		tr.Seen[h.Name] = h
+	}
+	if hasNext {
+		if _, dup := tr.Issued[nextCursor]; dup {
+			tr.reset()
+			return deny([]string{"tool_list_invalid"})
+		}
+		if _, dup := tr.Used[nextCursor]; dup {
+			tr.reset()
+			return deny([]string{"tool_list_invalid"})
+		}
+		if tr.Pages >= maxToolsListPages {
+			tr.reset()
+			return deny([]string{"tool_list_invalid"})
+		}
+		if tr.Issued == nil {
+			tr.Issued = map[string]struct{}{}
+		}
+		tr.Issued[nextCursor] = struct{}{}
+		tr.ExpectedCursor = nextCursor
+		return facts.Facts{}, nil, false, nil
+	}
+	seenList := make([]lock.ToolHashes, 0, len(tr.Seen))
+	for _, tool := range tr.Seen {
+		seenList = append(seenList, tool)
+	}
+	seenSnap, serr := lock.NewSnapshot(ctx.LockedSnapshot.Identity, seenList)
+	if serr != nil {
+		tr.reset()
+		return deny([]string{"tool_list_invalid"})
+	}
+	if classified := lock.Classify(ctx.LockedSnapshot, seenSnap); len(classified) > 0 {
+		tr.reset()
+		return deny(classifiedKinds(classified))
+	}
+	tr.reset()
+	return facts.Facts{}, nil, false, nil
 }
 
 // BuildInitializeEvent builds the identity-drift deny facts for an initialize

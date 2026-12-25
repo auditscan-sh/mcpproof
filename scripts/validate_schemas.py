@@ -25,6 +25,19 @@ CASES = [
     ("ledger.json", "ledger-v1.schema.json", None),
     ("checkpoint.json", "checkpoint-v1.schema.json", None),
     ("analyzer-output.json", "analyzer-v1.schema.json", "#/$defs/output"),
+    ("skill-report.json", "skill-report-v1.schema.json", None),
+    ("skill-policy.json", "skill-policy-v1.schema.json", None),
+    ("policy-pack.json", "policy-pack-v1.schema.json", None),
+]
+
+
+LIVE_FIXTURES = ROOT / "internal" / "policypack" / "testdata" / "live"
+
+# Live AuditScan production fixtures -> (schema file, pointer or None)
+LIVE_CASES = [
+    ("report-skill.json", "skill-report-v1.schema.json", None),
+    ("report-hello.json", "skill-report-v1.schema.json", None),
+    ("pack-skill.json", "policy-pack-v1.schema.json", None),
 ]
 
 
@@ -81,7 +94,23 @@ def main() -> int:
             print(f"FAIL  {example_name}: {where}: {first.message}")
         else:
             print(f"PASS  {example_name}")
-    print(f"{'ok' if failures == 0 else 'failed'}: {len(schema_files)} schemas, {len(CASES)} examples")
+    for fixture_name, schema_name, pointer in LIVE_CASES:
+        fixture_path = LIVE_FIXTURES / fixture_name
+        schema_doc = docs.get(schema_name)
+        if schema_doc is None:
+            print(f"FAIL  live/{fixture_name}: missing schema {schema_name}")
+            failures += 1
+            continue
+        validator = resolve(Draft202012Validator, schema_doc, pointer)
+        errors = sorted(validator.iter_errors(load(fixture_path)), key=lambda e: list(e.path))
+        if errors:
+            failures += 1
+            first = errors[0]
+            where = "/".join(str(p) for p in first.path) or "<root>"
+            print(f"FAIL  live/{fixture_name}: {where}: {first.message}")
+        else:
+            print(f"PASS  live/{fixture_name}")
+    print(f"{'ok' if failures == 0 else 'failed'}: {len(schema_files)} schemas, {len(CASES)} examples, {len(LIVE_CASES)} live fixtures")
     return 1 if failures else 0
 
 

@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/auditscan-sh/mcpproof/internal/protocol"
@@ -40,7 +41,11 @@ const (
 // Options configures Fetch.
 type Options struct {
 	// Command is the server executable followed by its arguments.
-	Command         []string
+	Command []string
+	// URL selects a Streamable HTTP MCP endpoint instead of a stdio command.
+	URL string
+	// Headers are optional HTTP request headers for URL mode.
+	Headers         map[string]string
 	ProtocolVersion string        // offered in initialize; empty means protocol.DefaultVersion
 	Timeout         time.Duration // overall handshake and listing deadline; <=0 means DefaultTimeout
 	MaxMessageBytes int           // <=0 means wire.DefaultMaxMessageBytes
@@ -96,6 +101,9 @@ type initializeParams struct {
 // notification, then reads every tools/list page. The returned Manifest is
 // non-nil only when the whole exchange succeeded.
 func Fetch(ctx context.Context, opts Options) (*Manifest, error) {
+	if strings.TrimSpace(opts.URL) != "" {
+		return FetchURL(ctx, opts)
+	}
 	if len(opts.Command) == 0 || opts.Command[0] == "" {
 		return nil, errors.New("mcpclient: a server command is required")
 	}

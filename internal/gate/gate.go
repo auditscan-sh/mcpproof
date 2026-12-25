@@ -4,6 +4,7 @@
 package gate
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -34,6 +35,11 @@ const (
 	CodePolicyDenied      = -32020
 	CodeApprovalRequired  = -32021
 	CodeLedgerUnavailable = -32022
+
+	// pendingTTL and maxPending bound the pending-request table so stale ids
+	// cannot be misclassified indefinitely and memory stays bounded.
+	pendingTTL = 10 * time.Minute
+	maxPending = 1024
 )
 
 // ErrLedgerUnavailable wraps a decision-log append failure in enforce mode.
@@ -72,6 +78,7 @@ type Config struct {
 	Approver   Approver
 	Approvals  *approvals.Store
 	Transcript *transcript.Store
+	HTTP       bool
 	Stderr     io.Writer
 }
 
@@ -79,6 +86,12 @@ type Config struct {
 type Action struct {
 	Forward       []byte
 	ClientReplies [][]byte
+}
+
+type pendingEntry struct {
+	method   string
+	inserted time.Time
+	order    uint64
 }
 
 // Gate is a deterministic MCP stdio policy gate.
@@ -101,7 +114,9 @@ type Gate struct {
 	transcript     *transcript.Store
 	stderr         io.Writer
 	watermark      facts.Trust
-	pending        map[string]string
+	pending        map[string]pendingEntry
+	pendingSeq     uint64
+	toolsList      *ToolsListTracker
 	lockDigest     string
 	policyDigest   string
 	registryDigest string
@@ -121,8 +136,14 @@ func New(cfg Config) (*Gate, error) {
 	if !ok {
 		return nil, fmt.Errorf("gate: server %q is not in the lock", id)
 	}
-	if srv.Transport != "stdio" {
-		return nil, fmt.Errorf("gate: server %q transport %q is not supported for stdio wrap", id, srv.Transport)
+	switch srv.Transport {
+	case "stdio":
+	case "http_streamable":
+		if !cfg.HTTP {
+			return nil, fmt.Errorf("gate: server %q transport %q requires HTTP proxy mode", id, srv.Transport)
+		}
+	default:
+		return nil, fmt.Errorf("gate: server %q transport %q is not supported", id, srv.Transport)
 	}
 	mode := cfg.Mode
 	if mode == "" {
@@ -200,7 +221,8 @@ func New(cfg Config) (*Gate, error) {
 		transcript:     cfg.Transcript,
 		stderr:         stderr,
 		watermark:      facts.TrustSystem,
-		pending:        make(map[string]string),
+		pending:        make(map[string]pendingEntry),
+		toolsList:      newToolsListTracker(),
 		lockDigest:     lockDigest,
 		policyDigest:   policyDigest,
 		registryDigest: cfg.Registry.Digest(),
@@ -216,26 +238,198 @@ func (g *Gate) SessionID() string { return g.sessionID }
 
 // HandleClient processes one frame traveling from the MCP client to the
 // server. Frames are returned for forwarding or replaced by client replies.
+// In enforce mode malformed or unclassifiable frames are rejected rather than
+// forwarded; observe mode keeps forwarding them per its observation contract.
 func (g *Gate) HandleClient(frame []byte) (Action, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	msg, err := wire.Parse(frame)
 	if err != nil {
-		// Non-conforming traffic is relayed unchanged; policy decisions only
-		// apply to parsed requests.
-		return Action{Forward: frame}, nil
+		if g.mode == ModeObserve {
+			return Action{Forward: frame}, nil
+		}
+		return Action{ClientReplies: [][]byte{wire.ErrorResponse(nil, wire.CodeParseError, "malformed JSON-RPC message")}}, nil
+	}
+	// tools/call is only valid as a request with an id; a notification form
+	// cannot carry a response correlation id and is rejected in enforce mode.
+	if msg.Method == "tools/call" && !msg.IsRequest() {
+		if g.mode == ModeObserve {
+			g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
+			return Action{Forward: frame}, nil
+		}
+		return g.rejectClient(msg, wire.CodeInvalidRequest, "tools/call must be a request with an id"), nil
 	}
 	if !msg.IsRequest() {
+		if msg.IsNotification() && msg.Method == "notifications/cancelled" {
+			g.handleCancelledLocked(msg)
+		}
 		// Notifications and client responses carry user-origin payloads.
 		g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
 		return Action{Forward: frame}, nil
 	}
-	idKey := string(msg.ID)
+	idKey, keyErr := msg.CanonicalIDKey()
+	if keyErr != nil {
+		if g.mode == ModeEnforce {
+			return g.rejectClient(msg, wire.CodeInvalidRequest, "invalid request id"), nil
+		}
+		g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
+		return Action{Forward: frame}, nil
+	}
 	if msg.Method == "tools/call" {
 		return g.handleToolCallLocked(frame, msg, idKey)
 	}
-	g.pending[idKey] = msg.Method
+	if msg.Method == "tools/list" {
+		return g.handleToolsListRequestLocked(frame, msg, idKey)
+	}
+	g.setPendingLocked(idKey, pendingEntry{method: msg.Method})
+	g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
+	return Action{Forward: frame}, nil
+}
+
+func (g *Gate) rejectClient(msg *wire.Message, code int, message string) Action {
+	var id json.RawMessage
+	if msg != nil && msg.HasID {
+		id = msg.ID
+	}
+	return Action{ClientReplies: [][]byte{wire.ErrorResponse(id, code, message)}}
+}
+
+func (g *Gate) purgeExpiredPendingLocked(now time.Time) {
+	for key, entry := range g.pending {
+		if !entry.inserted.IsZero() && now.Sub(entry.inserted) > pendingTTL {
+			delete(g.pending, key)
+		}
+	}
+}
+
+func (g *Gate) setPendingLocked(key string, entry pendingEntry) {
+	now := g.clock().UTC()
+	g.purgeExpiredPendingLocked(now)
+	entry.inserted = now
+	g.pendingSeq++
+	entry.order = g.pendingSeq
+	if _, exists := g.pending[key]; !exists {
+		for len(g.pending) >= maxPending {
+			var oldestKey string
+			var oldestOrder uint64
+			first := true
+			for k, e := range g.pending {
+				if first || e.order < oldestOrder {
+					oldestKey = k
+					oldestOrder = e.order
+					first = false
+				}
+			}
+			if first {
+				break
+			}
+			delete(g.pending, oldestKey)
+		}
+	}
+	g.pending[key] = entry
+}
+
+func (g *Gate) handleCancelledLocked(msg *wire.Message) {
+	trimmed := bytes.TrimSpace(msg.Params)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return
+	}
+	var params struct {
+		RequestID json.RawMessage `json:"requestId"`
+	}
+	if err := json.Unmarshal(trimmed, &params); err != nil || len(params.RequestID) == 0 {
+		return
+	}
+	keyBytes, err := jcs.CanonicalizeJSON(params.RequestID)
+	if err != nil {
+		return
+	}
+	key := string(keyBytes)
+	if entry, ok := g.pending[key]; ok {
+		if entry.method == "tools/list" && g.toolsList != nil {
+			g.toolsList.reset()
+		}
+		delete(g.pending, key)
+	}
+}
+
+func parseToolsListRequestCursor(msg *wire.Message) (string, error) {
+	if msg == nil || len(msg.Params) == 0 {
+		return "", nil
+	}
+	trimmed := bytes.TrimSpace(msg.Params)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return "", nil
+	}
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", errors.New("tools/list params must be an object")
+	}
+	var params map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &params); err != nil {
+		return "", errors.New("tools/list params must be an object")
+	}
+	raw, ok := params["cursor"]
+	if !ok {
+		return "", nil
+	}
+	cursorRaw := bytes.TrimSpace(raw)
+	if bytes.Equal(cursorRaw, []byte("null")) {
+		return "", nil
+	}
+	var cursor string
+	if err := json.Unmarshal(cursorRaw, &cursor); err != nil {
+		return "", errors.New("tools/list cursor must be a string")
+	}
+	return cursor, nil
+}
+
+func (g *Gate) handleToolsListRequestLocked(frame []byte, msg *wire.Message, idKey string) (Action, error) {
+	if g.toolsList == nil {
+		g.toolsList = newToolsListTracker()
+	}
+	cursor, cerr := parseToolsListRequestCursor(msg)
+	if cerr != nil {
+		if g.mode == ModeEnforce {
+			g.toolsList.reset()
+			return g.rejectClient(msg, wire.CodeInvalidParams, cerr.Error()), nil
+		}
+		// Observe mode forwards, but the response cannot be accepted as part of
+		// an invalid cursor flow and will be recorded as an invalid listing.
+		g.toolsList.reset()
+	} else if cursor == "" {
+		// A cursor-less request starts a fresh listing flow.
+		g.toolsList.reset()
+		g.toolsList.Active = true
+		g.toolsList.Pages = 1
+	} else {
+		tr := g.toolsList
+		valid := tr.Active && cursor == tr.ExpectedCursor && tr.Pages < maxToolsListPages
+		if valid {
+			if _, ok := tr.Issued[cursor]; !ok {
+				valid = false
+			}
+		}
+		if valid {
+			if _, ok := tr.Used[cursor]; ok {
+				valid = false
+			}
+		}
+		if valid {
+			if tr.Used == nil {
+				tr.Used = map[string]struct{}{}
+			}
+			tr.Used[cursor] = struct{}{}
+			tr.Pages++
+		} else {
+			if g.mode == ModeEnforce {
+				tr.reset()
+				return g.rejectClient(msg, wire.CodeInvalidParams, "invalid or reused tools/list cursor"), nil
+			}
+			tr.reset()
+		}
+	}
+	g.setPendingLocked(idKey, pendingEntry{method: "tools/list"})
 	g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
 	return Action{Forward: frame}, nil
 }
@@ -247,6 +441,7 @@ func (g *Gate) extractContext(clockTS string, prior []facts.Approval) ExtractCon
 		PriorApprovals: prior, ClockTS: clockTS,
 		PolicyDigest: g.policyDigest, RegistryDigest: g.registryDigest,
 		LockDigest: g.lockDigest, ManifestDigest: g.manifestDigest,
+		ToolsList: g.toolsList,
 	}
 }
 
@@ -263,7 +458,10 @@ func (g *Gate) handleToolCallLocked(frame []byte, msg *wire.Message, idKey strin
 		return Action{}, err
 	}
 	if !plan.OK {
-		return Action{Forward: frame}, nil
+		if g.mode == ModeObserve {
+			return Action{Forward: frame}, nil
+		}
+		return Action{ClientReplies: [][]byte{wire.ErrorResponse(msg.ID, CodePolicyDenied, "policy denied: tools/call could not be extracted")}}, nil
 	}
 	toolName := plan.ToolName
 	f := plan.Facts
@@ -324,14 +522,17 @@ func (g *Gate) handleToolCallLocked(frame []byte, msg *wire.Message, idKey strin
 		if err != nil {
 			return nil, err
 		}
+		// Ledger first: a failed ledger append must not leave an orphaned
+		// transcript sequence behind. A transcript failure after the ledger
+		// append still fails closed in enforce mode (over-recording is safer).
+		if err := g.log.Append(evidence.DecisionEntry{Receipt: *r, Facts: factsJSON}); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrLedgerUnavailable, err)
+		}
 		if err := g.appendTranscript(r, transcript.Record{
 			Direction: "client", Operation: "tools/call", Frame: append([]byte(nil), frame...),
 			ClockTS: ctx.ClockTS, Mode: g.mode, WatermarkBefore: ctx.Watermark,
 			PriorApprovals: append([]facts.Approval(nil), priorApprovals...),
 		}); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrLedgerUnavailable, err)
-		}
-		if err := g.log.Append(evidence.DecisionEntry{Receipt: *r, Facts: factsJSON}); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrLedgerUnavailable, err)
 		}
 		return r, nil
@@ -345,13 +546,14 @@ func (g *Gate) handleToolCallLocked(frame []byte, msg *wire.Message, idKey strin
 	finish := func(forward []byte, decision string, ref *evidence.ApprovalRef) (Action, error) {
 		_, aerr := g.appendWithObserveFallback(appendReceipt, decision, ref)
 		g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
-		g.pending[idKey] = "tools/call"
 		if g.mode == ModeObserve {
+			g.setPendingLocked(idKey, pendingEntry{method: "tools/call"})
 			return Action{Forward: frame}, nil
 		}
 		if aerr != nil {
 			return clientError(CodeLedgerUnavailable, "LEDGER_UNAVAILABLE"), aerr
 		}
+		g.setPendingLocked(idKey, pendingEntry{method: "tools/call"})
 		return Action{Forward: forward}, nil
 	}
 	methodValid := func(m string) string {
@@ -380,7 +582,7 @@ func (g *Gate) handleToolCallLocked(frame []byte, msg *wire.Message, idKey strin
 		if len(outcome.MatchedRules) > 0 {
 			rule = outcome.MatchedRules[0]
 		}
-		if g.mode == ModeEnforce && rule == "I2.secret_egress" {
+		if g.mode == ModeEnforce && rule == "I2.secret_egress" && outcome.Declassifiable {
 			if _, ref, ok := g.storedApproval(rule, f, toolName, now); ok {
 				return finish(frame, "allow", ref)
 			}
@@ -416,7 +618,7 @@ func (g *Gate) handleToolCallLocked(frame []byte, msg *wire.Message, idKey strin
 		_, aerr := g.appendWithObserveFallback(appendReceipt, "deny", nil)
 		g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
 		if g.mode == ModeObserve {
-			g.pending[idKey] = "tools/call"
+			g.setPendingLocked(idKey, pendingEntry{method: "tools/call"})
 			return Action{Forward: frame}, nil
 		}
 		if aerr != nil {
@@ -491,6 +693,9 @@ func (g *Gate) appendWithObserveFallback(fn func(string, *evidence.ApprovalRef) 
 }
 
 // HandleServer processes one frame traveling from the MCP server to the client.
+// In enforce mode malformed frames and responses that do not associate with a
+// pending request fail closed instead of being forwarded as valid results;
+// observe mode keeps forwarding per its contract.
 func (g *Gate) HandleServer(frame []byte) (Action, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -498,21 +703,45 @@ func (g *Gate) HandleServer(frame []byte) (Action, error) {
 	msg, err := wire.Parse(frame)
 	if err != nil {
 		g.watermark = facts.JoinTrust(g.watermark, facts.TrustExternalContent)
-		return Action{Forward: frame}, nil
-	}
-	idKey := string(msg.ID)
-	if msg.IsResponse() {
-		method, known := g.pending[idKey]
-		if known {
-			delete(g.pending, idKey)
+		if g.mode == ModeObserve {
+			return Action{Forward: frame}, nil
 		}
+		return Action{ClientReplies: [][]byte{wire.ErrorResponse(nil, wire.CodeParseError, "malformed server frame")}}, nil
+	}
+	if msg.IsResponse() {
+		idKey, keyErr := msg.CanonicalIDKey()
+		if keyErr != nil {
+			g.watermark = facts.JoinTrust(g.watermark, facts.TrustExternalContent)
+			if g.mode == ModeObserve {
+				return Action{Forward: frame}, nil
+			}
+			return Action{ClientReplies: [][]byte{wire.ErrorResponse(msg.ID, wire.CodeInvalidRequest, "invalid server response id")}}, nil
+		}
+		now := g.clock().UTC()
+		g.purgeExpiredPendingLocked(now)
+		entry, known := g.pending[idKey]
+		if !known {
+			g.watermark = facts.JoinTrust(g.watermark, facts.TrustExternalContent)
+			if g.mode == ModeObserve {
+				return Action{Forward: frame}, nil
+			}
+			return Action{ClientReplies: [][]byte{wire.ErrorResponse(msg.ID, wire.CodeInvalidRequest, "server response does not match a pending request")}}, nil
+		}
+		delete(g.pending, idKey)
+		method := entry.method
 		switch method {
 		case "tools/call":
 			g.watermark = facts.JoinTrust(g.watermark, facts.TrustToolOutput)
 		case "resources/read", "prompts/get":
 			g.watermark = facts.JoinTrust(g.watermark, facts.TrustExternalContent)
 		}
-		if method == "tools/list" && len(msg.Error) == 0 {
+		if method == "tools/list" {
+			if len(msg.Error) != 0 {
+				if g.toolsList != nil {
+					g.toolsList.reset()
+				}
+				return Action{Forward: frame}, nil
+			}
 			return g.handleToolsListLocked(frame, msg)
 		}
 		if method == "initialize" && len(msg.Error) == 0 {
@@ -536,6 +765,9 @@ func (g *Gate) handleToolsListLocked(frame []byte, msg *wire.Message) (Action, e
 	}
 	if !ok {
 		return Action{Forward: frame}, nil
+	}
+	if g.toolsList != nil {
+		g.toolsList.reset()
 	}
 	return g.denyEventLocked(frame, msg, "tools/list", kinds, f, ctx)
 }
@@ -593,29 +825,30 @@ func (g *Gate) denyEventLocked(frame []byte, msg *wire.Message, operation string
 	if err := r.Sign(g.signer); err != nil {
 		return Action{}, err
 	}
-	if err := g.appendTranscript(r, transcript.Record{
+	// Ledger first so a failed ledger append does not leave an orphaned
+	// transcript sequence. A transcript failure after the ledger append is
+	// fail-closed in enforce mode and a warning in observe mode.
+	if appendErr := g.log.Append(evidence.DecisionEntry{Receipt: *r, Facts: factsJSON}); appendErr != nil {
+		appendErr = fmt.Errorf("%w: %v", ErrLedgerUnavailable, appendErr)
+		if g.mode == ModeObserve {
+			fmt.Fprintf(g.stderr, "mcpproof: observe mode: %v\n", appendErr)
+			return Action{Forward: frame}, nil
+		}
+		return Action{ClientReplies: [][]byte{wire.ErrorResponse(msg.ID, CodeLedgerUnavailable, "LEDGER_UNAVAILABLE")}}, appendErr
+	}
+	if trErr := g.appendTranscript(r, transcript.Record{
 		Direction: "server", Operation: operation, Frame: append([]byte(nil), frame...),
 		ClockTS: ctx.ClockTS, Mode: g.mode, WatermarkBefore: ctx.Watermark, PendingMethod: operation,
-	}); err != nil {
-		err = fmt.Errorf("%w: %v", ErrLedgerUnavailable, err)
+	}); trErr != nil {
+		trErr = fmt.Errorf("%w: %v", ErrLedgerUnavailable, trErr)
 		if g.mode == ModeObserve {
-			fmt.Fprintf(g.stderr, "mcpproof: observe mode: %v\n", err)
-		} else {
-			return Action{ClientReplies: [][]byte{wire.ErrorResponse(msg.ID, CodeLedgerUnavailable, "LEDGER_UNAVAILABLE")}}, err
+			fmt.Fprintf(g.stderr, "mcpproof: observe mode: %v\n", trErr)
+			return Action{Forward: frame}, nil
 		}
-	}
-	appendErr := g.log.Append(evidence.DecisionEntry{Receipt: *r, Facts: factsJSON})
-	if appendErr != nil {
-		appendErr = fmt.Errorf("%w: %v", ErrLedgerUnavailable, appendErr)
+		return Action{ClientReplies: [][]byte{wire.ErrorResponse(msg.ID, CodeLedgerUnavailable, "LEDGER_UNAVAILABLE")}}, trErr
 	}
 	if g.mode == ModeObserve {
-		if appendErr != nil {
-			fmt.Fprintf(g.stderr, "mcpproof: observe mode: %v\n", appendErr)
-		}
 		return Action{Forward: frame}, nil
-	}
-	if appendErr != nil {
-		return Action{ClientReplies: [][]byte{wire.ErrorResponse(msg.ID, CodeLedgerUnavailable, "LEDGER_UNAVAILABLE")}}, appendErr
 	}
 	reason := "manifest drift: " + strings.Join(kinds, ", ")
 	return Action{ClientReplies: [][]byte{wire.ErrorResponse(msg.ID, CodePolicyDenied, reason)}}, nil

@@ -125,6 +125,19 @@ func checkNonEmpty(name string) func(string) error {
 	}
 }
 
+// appendFlagTo collects repeated string flags in order.
+func appendFlagTo(dst *[]string, check func(string) error) flagDef {
+	return flagDef{kind: stringFlag, set: func(value string) error {
+		if check != nil {
+			if err := check(value); err != nil {
+				return err
+			}
+		}
+		*dst = append(*dst, value)
+		return nil
+	}}
+}
+
 func parseTimeout(value string) (time.Duration, error) {
 	d, err := time.ParseDuration(value)
 	if err != nil {
@@ -300,6 +313,9 @@ func pluralFindings(n int) string {
 }
 
 func commandLine(srv lockfile.Server) string {
+	if srv.URL != "" {
+		return srv.URL
+	}
 	parts := make([]string, 0, 1+len(srv.Args))
 	parts = append(parts, srv.Command)
 	parts = append(parts, srv.Args...)
@@ -351,22 +367,51 @@ func selectServer(l *lockfile.Lock, id string) (string, error) {
 // liveDrift runs the server, hashes what it advertises, and classifies the
 // difference from the locked entry. A nil command uses the stored stdio
 // command; otherwise the supplied command overrides it.
-func liveDrift(entry lockfile.Server, serverID string, command []string, timeout time.Duration, protocolVersion string, stderr io.Writer) ([]lock.ClassifiedDrift, error) {
-	if command == nil {
-		if entry.Transport != "stdio" || strings.TrimSpace(entry.Command) == "" {
-			return nil, fmt.Errorf("server %q has no stored stdio command; pass -- <command>", serverID)
-		}
-		command = make([]string, 0, 1+len(entry.Args))
-		command = append(command, entry.Command)
-		command = append(command, entry.Args...)
+func parseHeaderFlags(parts []string) (map[string]string, error) {
+	if len(parts) == 0 {
+		return nil, nil
 	}
+	headers := map[string]string{}
+	for _, part := range parts {
+		name, value, ok := strings.Cut(part, ":")
+		name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+		if !ok || name == "" || value == "" || strings.ContainsAny(name, "\r\n") || strings.ContainsAny(value, "\r\n") {
+			return nil, errors.New("--header must be Name: Value")
+		}
+		headers[name] = value
+	}
+	return headers, nil
+}
 
-	manifest, err := mcpclient.Fetch(context.Background(), mcpclient.Options{
-		Command:         command,
-		Timeout:         timeout,
-		ProtocolVersion: protocolVersion,
-		Stderr:          stderr,
-	})
+func liveDrift(entry lockfile.Server, serverID string, command []string, timeout time.Duration, protocolVersion string, headers map[string]string, stderr io.Writer) ([]lock.ClassifiedDrift, error) {
+	var manifest *mcpclient.Manifest
+	var err error
+	switch entry.Transport {
+	case "http_streamable":
+		if command != nil {
+			return nil, fmt.Errorf("server %q uses http_streamable; a command override is not supported", serverID)
+		}
+		if strings.TrimSpace(entry.URL) == "" {
+			return nil, fmt.Errorf("server %q has no stored URL", serverID)
+		}
+		manifest, err = mcpclient.Fetch(context.Background(), mcpclient.Options{
+			URL: entry.URL, Headers: headers, Timeout: timeout,
+			ProtocolVersion: protocolVersion, Stderr: stderr,
+		})
+	default:
+		if command == nil {
+			if entry.Transport != "stdio" || strings.TrimSpace(entry.Command) == "" {
+				return nil, fmt.Errorf("server %q has no stored stdio command; pass -- <command>", serverID)
+			}
+			command = make([]string, 0, 1+len(entry.Args))
+			command = append(command, entry.Command)
+			command = append(command, entry.Args...)
+		}
+		manifest, err = mcpclient.Fetch(context.Background(), mcpclient.Options{
+			Command: command, Timeout: timeout,
+			ProtocolVersion: protocolVersion, Stderr: stderr,
+		})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("live check failed: %w", err)
 	}
@@ -379,7 +424,8 @@ func liveDrift(entry lockfile.Server, serverID string, command []string, timeout
 	}
 
 	liveEntry := lockfile.Server{
-		Transport: "stdio",
+		Transport: entry.Transport,
+		URL:       entry.URL,
 		Identity: lock.Identity{
 			ServerName:       manifest.ServerName,
 			ServerVersion:    manifest.ServerVersion,

@@ -172,7 +172,7 @@ Policy `rules[].when` expressions use CEL with one variable `facts`, the decoded
 - **I3.** Consumes `trust`, `effect_class`, `privileged`, `approval_state`, `clock_ts`. Untrusted trust (`tool_output` or `external_content`) on a privileged or gated tool requires approval unless a valid prior approval covers the call.
 - **I4.** Consumes `egress_extractions` and the allowlist/flags named by `policy_digest`. Every destination must match `egress.allow_hosts`; an empty allowlist allows nothing. Private ranges, link previews and shell redirects are denied when the policy flags are set.
 
-Conservative defaults: unknown trust is `external_content`, an unclassified tool is privileged, a missing allowlist allows nothing, and evaluation errors or malformed/missing facts fail closed with `deny`. `deny` dominates `require_approval`, which dominates `redact`, which dominates `allow`.
+Conservative defaults: unknown trust is `external_content`, an unclassified tool is privileged, a missing allowlist allows nothing, and evaluation errors or malformed/missing facts fail closed with `deny`. `I4`, rules, default deny and `I3` are evaluated before I2 declassification/redaction; I2 can be declassified only when the base decision would otherwise allow the call. `deny` dominates `require_approval`, which dominates `redact`, which dominates `allow`.
 
 ## 9. Limits
 

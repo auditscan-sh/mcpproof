@@ -28,7 +28,7 @@ MCPProof is a local policy gateway for the Model Context Protocol. It sits betwe
 
 No model calls in the decision path. No remote policy service required.
 
-**Pre-alpha:** Core functionality is implemented and tested. Independent security review and a stable release are still pending. See [implementation status](docs/STATUS.md).
+**Pre-alpha:** Core functionality is implemented and tested, including HTTP locks, policy packs, skill preflight, an OpenCode guard plugin, and an optional container sandbox. Independent security review and a stable release are still pending. See [implementation status](docs/STATUS.md).
 
 For a walkthrough and example workflow, read the [MCPProof practice guide](https://auditscan.sh/guides/mcpproof.html).
 
@@ -179,9 +179,55 @@ Current HTTP boundaries:
 - Non-loopback binding requires `--http-allow-remote`.
 - Authentication is not provided.
 
+`lock --url URL` pins a Streamable HTTP server, and `verify`/`diff` can re-check it with `--header`.
+
+Optional container isolation for stdio servers is available through `wrap --sandbox docker --sandbox-image IMAGE` (or `podman`). It runs with `--network none`, read-only root, dropped capabilities, tmpfs, and explicit mounts/env names; the image must be supplied and pinned by the operator. Sandboxing is optional and does not replace policy enforcement.
+
+## Inspect skills and third-party servers
+
+Static preflight without executing code:
+
+```bash
+mcpproof inspect --json path/to/skill-or-mcp
+```
+
+It reports capabilities and file:line evidence (`env_read`, credential access, shell exec, network egress, writes, hidden instructions, etc.), a risk band, and limitations. It never claims malicious or safe. `--policy-out FILE` writes a conservative starter skill policy.
+
+AuditScan's production inspection API can perform the same static check remotely and return a signed report. Set `AUDITSCAN_INSPECT_URL` and `AUDITSCAN_INSPECT_KEY` (or pass `--auditscan-url` and `--api-key`), then run:
+
+```bash
+mcpproof inspect --json --out report.json path/to/skill-or-mcp
+```
+
+The client uploads a deterministic zip to `POST /v1/inspect`, polls asynchronous jobs when the service returns 202, and verifies the report signature using keys fetched from `GET /v1/keys` (or `--public-key`). The API key is sent only to the inspection endpoints and is never printed or committed. If the remote call fails or the key is missing, it falls back to the local preflight report with an `auditscan_unavailable` limitation.
+
+For a locked MCP server:
+
+```bash
+mcpproof policy init --lock mcp.lock --server notes --out policy.yaml
+```
+
+This generates a conservative policy template from the pinned tools: read-like tools allowed, dangerous tools require approval via CEL rules, unknown tools denied. Review and edit before enforcing.
+
+Signed policy packs can be verified and fetched from AuditScan:
+
+```bash
+mcpproof policy pack verify --pack pack.json --public-key auditscan.pub
+mcpproof policy pack pull --kind mcp-policy --digest sha256:<identity> \
+  --auditscan-url https://app.auditscan.sh/v1 --public-key auditscan.pub
+mcpproof policy pack pull --pack-id <pack-id> --version 1 \
+  --auditscan-url https://app.auditscan.sh/v1 --public-key auditscan.pub
+```
+
+Packs must carry a valid Ed25519 signature under the production `json-sorted-utf8-v1` canonicalization (or legacy DSSE), match the target digest and kind, be unexpired, and never allow by default or per capability. The exact-pack form fetches `GET /v1/policy-packs/{pack_id}/{version}` with no cache fallback; target-based pulls cache verified packs. Local policy overrides packs and offline fallback still verifies cached packs.
+
+## OpenCode guard plugin
+
+`integrations/opencode-plugin/` is a V2 plugin that strips sensitive env vars from shell hooks, blocks/redacts known secret literals in tool inputs, and redacts secret values from tool results before the model sees them. See [its README](integrations/opencode-plugin/README.md) for install and options.
+
 ## Evaluation
 
-The current evaluation corpus contains 19 attack cases and 4 benign cases.
+The current evaluation corpus is v2 (same 23 cases as v1, with rule expectations updated for I4 precedence):
 
 | Measurement | Result |
 |---|---:|
@@ -189,16 +235,17 @@ The current evaluation corpus contains 19 attack cases and 4 benign cases.
 | Attack expectations met | 19/19 |
 | Benign false positives | 0/4 |
 | Raw registered-value leaks in log | 0 |
-| Decision latency p50 | 8.364 ms |
-| Decision latency p95 | 57.643 ms |
-| Decision latency p99 | 74.476 ms |
+| Decision latency p50 | 6.053 ms |
+| Decision latency p95 | 25.184 ms |
+| Decision latency p99 | 40.881 ms |
 | Pre-registered p99 target | 25 ms — missed |
 
 These results come from an in-process fixture harness. They are not a production benchmark or a survey of real MCP servers.
 
 - [Evaluation results](RESULTS.md)
 - [Pre-registered thresholds](PREREG.md)
-- [Raw evaluation output](eval/results/v1/raw/)
+- [v2 raw evaluation output](eval/results/v2/raw/)
+- [v1 raw evaluation output](eval/results/v1/raw/)
 
 ## Security boundaries
 
@@ -213,6 +260,9 @@ MCPProof has deliberately narrow guarantees.
 - Redaction applies only to registered literal values in outbound tool names and arguments on eligible I2 calls.
 - CEL rules operate on normalized facts. Policy compilation errors reject the policy; runtime errors fail closed.
 - Audit-only commands and plain pass-through mode do not enforce policy. `wrap --observe` records decisions but never blocks.
+- Malformed or unparseable JSON-RPC frames fail closed in enforce mode instead of being forwarded; observe mode still forwards.
+- One live `wrap` process owns a state directory at a time through `state.lock`; stale locks are not silently stolen.
+- The OpenCode guard plugin is defense in depth for known literal secrets and shell env stripping, not a sandbox or semantic DLP.
 
 Full details: [Threat Model](docs/THREAT_MODEL.md).
 
@@ -254,6 +304,12 @@ python scripts/fixture_smoke.py
 python adapters/auditscan/test_adapter.py
 ```
 
+**Test the OpenCode plugin**
+
+```bash
+cd integrations/opencode-plugin && npm test
+```
+
 Schema validation requires Python `jsonschema`. Fixture smoke tests require Python 3.10+ and Node 20.
 
 CI also runs formatting checks, CodeQL, the evaluation corpus and a short fuzz smoke test for the frame decoder.
@@ -275,6 +331,8 @@ CI also runs formatting checks, CodeQL, the evaluation corpus and a short fuzz s
 | [RESULTS.md](RESULTS.md) | Evaluation results |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guidelines |
 | [SECURITY.md](SECURITY.md) | Vulnerability reporting |
+| [OpenCode guard plugin](integrations/opencode-plugin/README.md) | Secret redaction, shell env stripping, and tool hooks |
+| [Policy pack and AuditScan API](docs/AUDITSCAN_API.md) | Live wire contract, signing, authenticated inspect archives and jobs, exact packs, fixtures |
 
 ## Contributing
 

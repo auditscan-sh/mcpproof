@@ -12,7 +12,9 @@ This packet is for an independent review of MCPProof before a stable release. It
 | Receipts and log | `internal/evidence` | Canonical payload, hash exclusions, DSSE PAE, Ed25519 verification, append/fsync failure handling |
 | Gate and relay | `internal/gate` | Complete mediation, ordering, concurrency, observe vs enforce, approvals, oversize frames |
 | Ledger, checkpoints, replay | `internal/ledger`, `internal/replay` | Merkle shape, signed checkpoints, truncation/rollback detection, facts binding, approval validation |
-| Runtime features | `internal/approvals`, `internal/policy/cel.go`, `internal/transcript`, `internal/recompute`, `internal/httpwrap` | Approval scope/TTL, redaction precedence, CEL fail-closed behavior, transcript tamper detection, HTTP and SSE mediation |
+| Runtime features | `internal/approvals`, `internal/policy/cel.go`, `internal/transcript`, `internal/recompute`, `internal/httpwrap` | Approval scope/TTL, redaction precedence, CEL fail-closed, transcript tamper detection, HTTP/SSE mediation and Origin/Content-Type checks |
+| Policy packs and preflight | `internal/policypack`, `internal/skillscan`, `internal/policygen`, `cmd/mcpproof/{inspect,policy_cmd}.go` | Signature/target/expiry binding, conservative policy rejection, offline cache fallback, static capability reporting and safe file traversal |
+| OpenCode plugin and sandbox | `integrations/opencode-plugin`, `internal/sandbox`, `cmd/mcpproof/sandbox_cli.go` | Secret redaction/env stripping/hook fail-closed behavior; container argv hardening, mounts, env names, resource limits and flag injection |
 | Claims | `README.md`, `docs/THESIS.md`, `docs/THREAT_MODEL.md`, `docs/FACTS.md` | Overclaims, missing limits, documentation that outruns the code |
 
 External business context and unreleased plans are out of scope.
@@ -25,6 +27,7 @@ go test -race ./...
 python scripts/validate_schemas.py
 python scripts/fixture_smoke.py
 python adapters/auditscan/test_adapter.py
+(cd integrations/opencode-plugin && npm test)
 ```
 
 Requires Go 1.26 (`yaml.v3` and `cel-go` in `go.mod`), Python 3.10+ with `jsonschema`, and Node 20. CI adds CodeQL, the evaluation corpus and a short frame-decoder fuzz smoke.
@@ -38,7 +41,10 @@ Requires Go 1.26 (`yaml.v3` and `cel-go` in `go.mod`), Python 3.10+ with `jsonsc
 - CEL `rules[].when` evaluate over the normalized `facts` map and must return a bool. Compile errors reject the policy; runtime errors fail closed as `policy.rule_error`.
 - Raw registered values never enter facts, receipts or logs. Redaction replaces literal registered values in outbound `tools/call` name/arguments on otherwise-allowed I2 calls; I1/I4/default-deny/I3 still win.
 - The transcript store is opt-in, AES-256-GCM encrypted per record under a local key, and separate from the ledger. `replay --recompute-facts` re-extracts facts using context stored in each record; wrong key, tampered records, missing entries and altered frames fail closed.
-- The HTTP proxy accepts one JSON-RPC message per POST, rejects batches, relays JSON and SSE responses through the gate, binds loopback by default and adds no authentication.
+- The HTTP proxy accepts one JSON-RPC message per POST, rejects batches, validates Origin/Content-Type, serializes POST exchanges, relays JSON and SSE responses through the gate, binds loopback by default and adds no authentication.
+- One live `wrap` process holds `<state-dir>/state.lock`; stale locks require manual operator confirmation. Malformed/unextractable frames fail closed in enforce mode; I4/rules/default deny/I3 cannot be bypassed by I2 declassification.
+- Policy packs are signed and target-bound; downloaded packs cannot allow by default. Static skill reports are capability/risk evidence, never a malicious/safe verdict.
+- The OpenCode plugin and container sandbox are optional defense-in-depth layers, not OS sandboxes on their own; the plugin only catches known literals/patterns and strips secret-like env vars, and the sandbox does not pin images or harden hosts.
 
 ## Questions to try to answer
 

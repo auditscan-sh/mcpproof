@@ -1,0 +1,15 @@
+{
+  "schema": "mcpproof/skill-policy/v1",
+  "defaults": {
+    "decision": "deny"
+  },
+  "capabilities": {
+    "shell_exec": {
+      "decision": "require_approval",
+      "reason": "Shell execution must be reviewed."
+    },
+    "credential_file_access": {
+      "decision": "deny"
+    }
+  }
+}

@@ -11,6 +11,7 @@ import (
 func runDiff(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	lockPath := defaultLockPath
 	var server, protocolVersion string
+	var headerParts []string
 	var asJSON bool
 	timeout := mcpclient.DefaultTimeout
 
@@ -19,6 +20,7 @@ func runDiff(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		"--server":           stringFlagTo(&server, nil),
 		"--timeout":          durationFlagTo(&timeout),
 		"--protocol-version": stringFlagTo(&protocolVersion, checkNonEmpty("--protocol-version")),
+		"--header":           appendFlagTo(&headerParts, nil),
 		"--json":             boolFlagTo(&asJSON),
 	}
 	parsed, err := parseFlags(args, defs, true)
@@ -62,7 +64,11 @@ func runDiff(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	}
 	serverID = resolved
 
-	drifts, err := liveDrift(l.Servers[serverID], serverID, command, timeout, protocolVersion, stderr)
+	headers, err := parseHeaderFlags(headerParts)
+	if err != nil {
+		return usageError(stderr, "diff", err, writeDiffUsage)
+	}
+	drifts, err := liveDrift(l.Servers[serverID], serverID, command, timeout, protocolVersion, headers, stderr)
 	if err != nil {
 		return fail(err)
 	}

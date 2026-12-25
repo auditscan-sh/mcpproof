@@ -79,6 +79,11 @@ func validate(r Record) error {
 	if r.Decision != "approve" && r.Decision != "declassify" {
 		return errors.New("invalid approval decision")
 	}
+	switch r.Scope {
+	case "call", "session", "value":
+	default:
+		return fmt.Errorf("invalid approval scope %q", r.Scope)
+	}
 	if _, err := time.Parse(time.RFC3339, r.ApprovedAt); err != nil {
 		return errors.New("invalid approved_at")
 	}
@@ -169,11 +174,11 @@ func (s *Store) Find(rule, callDigest, sessionID string, refs []string, toolName
 		}
 		switch r.Scope {
 		case "call":
-			if callDigest != "" && r.Subject != callDigest {
+			if callDigest == "" || r.Subject == "" || r.Subject != callDigest {
 				continue
 			}
 		case "session":
-			if sessionID != "" && r.Subject != sessionID {
+			if sessionID == "" || r.Subject == "" || r.Subject != sessionID {
 				continue
 			}
 		case "value":
@@ -181,7 +186,7 @@ func (s *Store) Find(rule, callDigest, sessionID string, refs []string, toolName
 			if len(refs) > 0 {
 				expected = refs[0]
 			}
-			if expected == "" || r.Subject != expected {
+			if expected == "" || r.Subject == "" || r.Subject != expected {
 				continue
 			}
 		default:

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/auditscan-sh/mcpproof/internal/jcs"
 )
 
 // Kind classifies a parsed JSON-RPC 2.0 message.
@@ -75,6 +77,13 @@ func Parse(frame []byte) (*Message, error) {
 		if m.Method == "" {
 			return nil, errors.New("wire: method must not be empty")
 		}
+		// A request or notification cannot also carry a response member, and
+		// result and error are mutually exclusive even when method is present.
+		_, hasResult := fields["result"]
+		_, hasError := fields["error"]
+		if hasResult || hasError {
+			return nil, errors.New("wire: message with method must not have result or error")
+		}
 		// Presence of the id member is what separates a request from a
 		// notification, even when its value is null.
 		if m.HasID {
@@ -143,4 +152,20 @@ func (m *Message) IDKey() string {
 		return ""
 	}
 	return string(m.ID)
+}
+
+// CanonicalIDKey returns the RFC 8785 canonical JSON key for id, or "" when id
+// is absent. Equivalent numeric forms (2, 2.0, 2e0) and equivalent string
+// escapes normalize to the same key. It returns an error when the id cannot be
+// canonicalized (for example an out-of-range number), so callers can fail
+// closed rather than falling back to raw text.
+func (m *Message) CanonicalIDKey() (string, error) {
+	if m == nil || !m.HasID {
+		return "", nil
+	}
+	canonical, err := jcs.CanonicalizeJSON(m.ID)
+	if err != nil {
+		return "", fmt.Errorf("wire: canonicalize id: %w", err)
+	}
+	return string(canonical), nil
 }

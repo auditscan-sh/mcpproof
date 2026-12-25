@@ -502,6 +502,10 @@ func TestParseRejectsInvalidMessages(t *testing.T) {
 		{"response without id", `{"jsonrpc":"2.0","result":{}}`},
 		{"error response without id", `{"jsonrpc":"2.0","error":{"code":-32600,"message":"bad"}}`},
 		{"response with both result and error", `{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":-1,"message":"x"}}`},
+		{"request with result", `{"jsonrpc":"2.0","id":1,"method":"ping","result":{}}`},
+		{"request with error", `{"jsonrpc":"2.0","id":1,"method":"ping","error":{"code":-1,"message":"x"}}`},
+		{"notification with result", `{"jsonrpc":"2.0","method":"notifications/initialized","result":{}}`},
+		{"request with result and error", `{"jsonrpc":"2.0","id":1,"method":"ping","result":{},"error":{"code":-1,"message":"x"}}`},
 		{"response with neither result nor error", `{"jsonrpc":"2.0","id":1}`},
 		{"response with neither and null id", `{"jsonrpc":"2.0","id":null}`},
 		{"no method with only params", `{"jsonrpc":"2.0","id":1,"params":{}}`},
@@ -521,5 +525,46 @@ func TestParseRejectsInvalidMessages(t *testing.T) {
 				t.Errorf("Parse(%q) returned non-nil message alongside error", tc.frame)
 			}
 		})
+	}
+}
+
+func TestCanonicalIDKeyEquivalentForms(t *testing.T) {
+	groups := [][]string{
+		{`2`, `2.0`, `2e0`, `20e-1`},
+		{`"a"`, `"\u0061"`, `"\u0061"`},
+		{`"a\"b"`, `"a\u0022b"`},
+		{`null`},
+	}
+	for gi, group := range groups {
+		var want string
+		for _, id := range group {
+			req := mustParse(t, `{"jsonrpc":"2.0","id":`+id+`,"method":"ping"}`)
+			got, err := req.CanonicalIDKey()
+			if err != nil {
+				t.Fatalf("group %d id %s: %v", gi, id, err)
+			}
+			if got == "" {
+				t.Fatalf("group %d id %s produced empty key", gi, id)
+			}
+			if want == "" {
+				want = got
+			} else if got != want {
+				t.Errorf("group %d id %s canonical key %q want %q", gi, id, got, want)
+			}
+			resp := mustParse(t, `{"jsonrpc":"2.0","id":`+id+`,"result":{}}`)
+			rgot, err := resp.CanonicalIDKey()
+			if err != nil || rgot != got {
+				t.Errorf("group %d response id %s key=%q err=%v want %q", gi, id, rgot, err, got)
+			}
+		}
+	}
+	// Out-of-range numeric ids cannot be canonicalized and must error.
+	req := mustParse(t, `{"jsonrpc":"2.0","id":1e400,"method":"ping"}`)
+	if _, err := req.CanonicalIDKey(); err == nil {
+		t.Fatal("1e400 id canonicalized without error")
+	}
+	var nilMsg *Message
+	if key, err := nilMsg.CanonicalIDKey(); err != nil || key != "" {
+		t.Fatalf("nil message key=%q err=%v", key, err)
 	}
 }

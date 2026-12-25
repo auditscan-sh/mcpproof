@@ -1,0 +1,25 @@
+{
+  "name": "opencode-mcpproof-guard",
+  "version": "0.1.0",
+  "description": "Optional OpenCode V2 runtime guard that keeps discovered secrets out of tool input, shell environments, and tool results.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./lib": "./lib.js"
+  },
+  "files": [
+    "index.js",
+    "lib.js",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  }
+}

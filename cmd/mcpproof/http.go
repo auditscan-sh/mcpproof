@@ -23,6 +23,7 @@ func runGateHTTP(opts wrapOptions, stdout, stderr io.Writer) int {
 	if code != exitSuccess {
 		return code
 	}
+	defer rt.Close()
 	srv, err := httpwrap.New(httpwrap.Config{
 		Gate:             rt.gate,
 		Upstream:         u,
