@@ -20,7 +20,7 @@ Default responsible disclosure is 90 days from the report. If a fix ships sooner
 
 ## Supported versions
 
-There are no releases yet. Until there are, fixes land on the main branch only.
+Security fixes land on the `main` branch and, when applicable, the latest tagged release (`v1.0.x`). The earlier `v0.1.0-alpha` release is not supported.
 
 ## Scope
 

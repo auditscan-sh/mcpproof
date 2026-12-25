@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 - 2026-12-25
+
+First stable release. Owner-approved release; an independent external human security review has not been completed, so deploy with the documented scope and limitations in `docs/THREAT_MODEL.md` and `docs/STATUS.md`.
 
 - Runtime policy packs: `wrap --policy-pack/--policy-pack-dir --policy-pack-key [--policy-pack-digest]` verifies a pinned-key `mcp-policy` pack bound to the locked server name/tool set, records its policy digest, falls back to a conservative deny-by-default baseline on rejection, and lets local `--policy` win.
 - Content extraction: resources/read text, prompts/get arguments and message content, sampling/createMessage and elicitation/create requests and client responses now produce signed receipts under I4/I2/CEL rules (tool table/defaults do not govern content; content is never rewritten; recompute supports these transcript records).
@@ -13,7 +15,7 @@
 - Policy packs and onboarding: `mcpproof/policy-pack/v1` signed packs, AuditScan `/v1/keys`/`/v1/inspect`/`/v1/policy-packs` client with cache/offline verification, `mcpproof inspect` local skill/MCP preflight, `policy init` conservative starter policy, multipart archive upload.
 - Optional sandbox: `internal/sandbox` Docker/Podman argv builder and `wrap --sandbox/--sandbox-image/...` wiring.
 - OpenCode V2 guard plugin: secret discovery, shell env stripping, tool input block/redact, tool result redaction.
-- Evaluation corpus v3 with content-extraction receipt expectations; `RESULTS.md` and `eval/results/v3/raw/` (v2 v1 archived).
+- Evaluation corpus v3 with content-extraction receipt expectations; `RESULTS.md` and `eval/results/v3/raw/` (v1/v2 archived).
 - Merkle ledger over receipts with RFC 9162-shape roots, signed `mcpproof/checkpoint/v1` checkpoints, `checkpoint pin`, `verify-ledger` with `--pinned-checkpoint` (truncation and prefix-rewrite detection), and the explicit no-pin limitation.
 - `replay` CLI and package: verifies receipts/ledger, binds facts to receipts through `event_hash` (ADR 0008), re-evaluates recorded facts under the loaded policy and registry, validates approval-backed allows, and reports `match`/`event`/`mismatch`/`unverifiable`.
 - Optional analyzer command (`analyze`) with built-in light scanner and Semgrep adapter; separate AuditScan adapter (`adapters/auditscan`) using account-free attest/verify, capability-detected flags, `producer_verified` only with a pinned key, never invoking `scan`; advisory/review-only evidence only.

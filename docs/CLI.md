@@ -1,6 +1,6 @@
 # CLI reference
 
-Pre-alpha reference. Flags and JSON output may change before `v1`.
+v1.0.0 reference. Flags and JSON output follow the v1 contracts in `schemas/` and `docs/`; breaking changes require a new major version.
 
 Exit codes: `0` success (and no drift for `verify`), `1` runtime failure or drift, `2` usage error. Diagnostics go to stderr. `--json` prints one JSON object to stdout; failures after argument parsing try to emit `{"ok":false,"error":"..."}`. The default lock file is `mcp.lock` in the current directory.
 
@@ -294,7 +294,7 @@ mcpproof help [command]
 `action.yml` provides a draft composite action:
 
 ```yaml
-- uses: auditscan-sh/mcpproof@v0.1.0-alpha
+- uses: auditscan-sh/mcpproof@v1.0.0
   with:
     lockfile: mcp.lock
     server: notes
