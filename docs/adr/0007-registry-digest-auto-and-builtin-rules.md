@@ -1,20 +1,20 @@
-# ADR 0007: Registry digest auto-binding and built-in rule bounds
+# ADR 0007: Registry digest auto-binding and rule evaluation
 
 - Status: accepted
 - Date: 2026-12-23
 
 ## Context
 
-`mcpproof/policy/v1` requires `secrets.registry_digest`, but a policy author cannot compute the keyed registry digest without loading the local registry and commitment key. During the enforcement milestone the built-in evaluator also does not execute the optional `rules[].when` CEL expressions.
+`mcpproof/policy/v1` requires `secrets.registry_digest`, but a policy author cannot easily compute the keyed digest of the local registry. The policy schema also allows `rules[].when` expressions. Ignoring listed rules would silently weaken a policy.
 
 ## Decision
 
-- `secrets.registry_digest` accepts either a `sha256:` digest or the literal `auto`. The proxy computes the keyed registry digest from the loaded registry and fills `"auto"` before validating the policy and computing `policy_digest`. A policy that pins a different digest is refused.
-- The built-in evaluator evaluates the four invariants (I1 manifest and identity drift, I2 registered-value egress, I3 untrusted content into privileged or gated tools, I4 egress allowlist) and the per-tool table over recorded facts.
-- A policy with any `rules[].when` entries is refused by this build. Ignoring listed rules would silently weaken policy; CEL evaluation remains optional later work over the same facts.
+- `secrets.registry_digest` accepts a `sha256:` digest or `"auto"`. When loading a policy, `BindRegistry` fills `"auto"` with the loaded registry's keyed digest before the policy is validated and before `policy_digest` is computed. A policy that pins a different digest is refused.
+- Built-in invariants I1–I4 and the per-tool table always run.
+- `rules[].when` are evaluated with CEL over the normalized `facts` map; see ADR 0009. Policies with invalid expressions are refused at load time. Runtime errors fail closed as `policy.rule_error`.
 
 ## Consequences
 
-- Policies are usable without an offline digest calculator while still pinning the exact registry content that was loaded into `policy_digest` and decisions.
-- Changing a registry value changes the keyed registry digest and invalidates a policy that pinned the previous digest.
-- Policy files that rely on CEL rules fail closed with an explicit error instead of being accepted and skipped.
+- Policies work without an offline digest calculator while still committing to the exact registry content loaded.
+- Changing a registry value changes the keyed registry digest and invalidates a policy that pinned the old digest.
+- Invalid rule expressions fail closed at parse time instead of being skipped.

@@ -1,13 +1,11 @@
 # AuditScan adapter for MCPProof analyzers
 
-A separate external-process adapter implementing the `mcpproof-analyzer/v1` contract.
+A separate process-boundary adapter that implements the `mcpproof-analyzer/v1` contract for a local `auditscan` executable. Apache-2.0; it does not copy or import AuditScan code and never invokes `auditscan scan`.
 
-- License: Apache-2.0. No AuditScan code is copied or imported; the adapter only invokes a local `auditscan` executable.
 - Uses only the account-free attestation path: `attest --out ... --sign-key ...` and `verify ... --public-key ... --json`.
-- Never invokes `auditscan scan` (it requires a linked dashboard account and pushes reports).
-- Capability-detects `--sign-key`, `--public-key`, and `--integrity-only` from the installed CLI's help output.
-- `producer_verified` in limitations is true only when verification succeeds with a pinned public key; otherwise it is false (self-attested or unverified).
-- Mapping uses bounded `findings`, `review_finding_ids`, and `review_candidates`. Confirmed/supported findings become `advisory`; review candidates become `review_only`. Analyzer evidence never authorizes a tool call, and a failure is recorded as `analyzer_failure` by the harness.
+- Capability-detects `--sign-key`, `--public-key` and `--integrity-only` from the installed CLI's help output.
+- `producer_verified` is true only when verification succeeds with a pinned public key; self-attested or unverified runs report false.
+- Maps bounded `findings`, `review_finding_ids` and `review_candidates`: confirmed or supported findings become `advisory`, review candidates become `review_only`. Evidence never authorizes a call; a failure is recorded as `analyzer_failure`.
 
 ## Invoke
 

@@ -1,18 +1,10 @@
-# MCPProof CLI reference
+# CLI reference
 
-Pre-alpha command reference. Flags and JSON shapes may change until `v1`.
+Pre-alpha reference. Flags and JSON output may change before `v1`.
 
-Exit codes for every command:
+Exit codes: `0` success (and no drift for `verify`), `1` runtime failure or drift, `2` usage error. Diagnostics go to stderr. `--json` prints one JSON object to stdout; failures after argument parsing try to emit `{"ok":false,"error":"..."}`. The default lock file is `mcp.lock` in the current directory.
 
-| Code | Meaning |
-| --- | --- |
-| `0` | Success. For `verify`, no drift was found. |
-| `1` | Runtime failure, approval refused, lock integrity failure, or (for `verify`) manifest drift. |
-| `2` | Usage error. |
-
-All commands write diagnostics to stderr. With `--json`, one JSON object is written to stdout; errors also try to emit `{"ok":false,"error":"..."}` when the failure happens after argument parsing. The default lock file is `mcp.lock` in the current directory.
-
-A distroless image can be built with `docker build -t mcpproof .`. It contains only the static binary and can run `version` and `verify --no-live` (mount the lock file) plus audit checks against server runtimes available inside the image; build a small derivative image if you need Node, Python, or other server runtimes.
+A distroless image can be built with `docker build -t mcpproof .`. It contains only the binary, so it can run `version` and `verify --no-live`; use a derivative image with the needed runtime to launch real servers.
 
 ## lock
 
@@ -20,27 +12,19 @@ A distroless image can be built with `docker build -t mcpproof .`. It contains o
 mcpproof lock [flags] -- <command> [args...]
 ```
 
-Starts an MCP stdio server, performs `initialize` and `notifications/initialized`, collects every `tools/list` page, hashes each tool, and records the server in `mcp.lock`.
-
-Flags:
+Starts a stdio MCP server, performs `initialize` and `notifications/initialized`, collects all `tools/list` pages, hashes each tool, and records the server in `mcp.lock`.
 
 | Flag | Meaning |
 | --- | --- |
 | `--lock PATH` | Lock file to create or update (default `mcp.lock`). |
-| `--id ID` | Server id in the lock map. Defaults to the server's `serverInfo.name`. |
-| `--yes` | Approve without prompting. Recorded as method `flag:yes`. |
-| `--update` | Replace a changed existing entry after approval. Without it, drift is refused. |
-| `--timeout DURATION` | Deadline for the live fetch (default `15s`). |
-| `--protocol-version VERSION` | Revision offered in `initialize` (default `2025-06-18`). |
+| `--id ID` | Server id. Defaults to `serverInfo.name`. |
+| `--yes` | Approve without prompting; recorded as `flag:yes`. |
+| `--update` | Replace a changed entry after approval. Without it, drift exits `1`. |
+| `--timeout DURATION` | Live fetch deadline (default `15s`). |
+| `--protocol-version VERSION` | Protocol revision offered in `initialize` (default `2025-06-18`). |
 | `--json` | Print one JSON result object. |
 
-Behavior:
-
-- First lock of a server requires approval: `--yes`, or an interactive TTY `y/yes` confirmation recorded as `tty-confirm`. Non-interactive use without `--yes` exits `1`.
-- Re-locking the same manifest is a no-op: the file is not rewritten (`action: "unchanged"`).
-- If the live manifest differs from the locked entry, `lock` exits `1` and lists drift. Rerun with `--update` (and approval) to accept the new manifest.
-- Existing locks are loaded, validated, and integrity-checked before any modification. A corrupt or tampered lock is refused untouched.
-- Approval records use `by: "local-operator"`. That is a tool identity, not a person.
+First lock requires `--yes` or an interactive TTY confirmation (`tty-confirm`). Re-locking the same manifest is a no-op and does not rewrite the file. Existing locks are validated and integrity-checked before modification. Approval records use `by: "local-operator"`, which is a tool identity, not a person.
 
 ## verify
 
@@ -48,38 +32,16 @@ Behavior:
 mcpproof verify [flags] [-- <command> [args...]]
 ```
 
-Checks `mcp.lock` integrity, then compares the live server manifest with the locked entry.
-
-Flags:
-
 | Flag | Meaning |
 | --- | --- |
 | `--lock PATH` | Lock file to check (default `mcp.lock`). |
-| `--server ID` | Entry to check when the lock has more than one server. |
-| `--no-live` | Integrity and structure only. No server is started. |
+| `--server ID` | Entry to check when the lock has several servers. |
+| `--no-live` | Check lock structure and integrity only; start no server. |
 | `--timeout DURATION` | Live fetch deadline (default `15s`). |
 | `--protocol-version VERSION` | Revision offered in `initialize`. |
 | `--json` | Print one JSON result object. |
 
-Behavior:
-
-- With one server entry, no `--server` is needed. With several, live mode requires `--server`; omitting it is a usage error (`2`).
-- Without a command after `--`, `verify` uses the `command` and `args` stored in the lock entry. A command after `--` overrides the stored one for this run only.
-- Exit `0` when there is no drift; exit `1` when drift is found. Each drift includes `kind`, `severity`, `summary`, and `tool` when applicable.
-- `verify` never writes to the lock.
-
-Example JSON:
-
-```json
-{
-  "ok": true,
-  "lock": "mcp.lock",
-  "server": "notes",
-  "live": true,
-  "integrity": "ok",
-  "drifts": []
-}
-```
+With multiple servers, live mode requires `--server`. Without a command after `--`, the stored command is used; a command after `--` overrides it for that run. Exit `0` with no drift, `1` with drift. `verify` never writes the lock.
 
 ## diff
 
@@ -87,20 +49,18 @@ Example JSON:
 mcpproof diff [flags] [-- <command> [args...]]
 ```
 
-Same live comparison as `verify`, always live. Flags are `--lock`, `--server`, `--timeout`, `--protocol-version`, `--json`.
-
-`diff` is informational: exit `0` when the comparison completes, whether or not drift was found; exit `1` on operational failure. JSON output includes `drift_count` and `drifts[]`. Each entry carries `kind`, `severity`, `summary`, and `tool`:
+Same live comparison as `verify`, always live, with the same command and server flags plus `--json`. It is informational: exit `0` when the comparison completes, `1` on operational failure. JSON adds `drift_count` and `drifts[]`, each with `kind`, `severity`, `summary` and `tool`.
 
 | Kind | Severity | Meaning |
 | --- | --- | --- |
-| `server_identity_changed` | `critical` | name, version, or protocol version changed |
-| `description_changed` | `high` | tool description hash changed |
-| `input_schema_changed` | `high` | input schema hash changed |
-| `output_schema_changed` | `high` | output schema hash changed |
-| `annotations_changed` | `critical` / `medium` | a behavior hint changed (`critical`), or annotations changed without a hint flip (`medium`) |
-| `tool_added` | `high` | a tool not in the lock appeared |
-| `tool_removed` | `medium` | a locked tool is gone |
-| `tool_metadata_changed` | `low` | title or other metadata changed |
+| `server_identity_changed` | critical | name, version or protocol version changed |
+| `description_changed` | high | tool description changed |
+| `input_schema_changed` | high | input schema changed |
+| `output_schema_changed` | high | output schema changed |
+| `annotations_changed` | critical / medium | a behavior hint flipped (`critical`) or annotations changed otherwise (`medium`) |
+| `tool_added` | high | unlocked tool appeared |
+| `tool_removed` | medium | locked tool disappeared |
+| `tool_metadata_changed` | low | title or other metadata changed |
 
 ## import
 
@@ -108,94 +68,65 @@ Same live comparison as `verify`, always live. Flags are `--lock`, `--server`, `
 mcpproof import --format yash-snapshot --input <file> [flags]
 ```
 
-Experimental importer for snapshot files written by `yash161004/mcplock` (MIT; snapshot format v1). Flags: `--format` (only `yash-snapshot`), `--input`, `--lock`, `--id` (override server id), `--yes`, `--json`.
-
-- Reads raw `description`, `inputSchema`, and `annotations` from the snapshot and recomputes hashes with the MCPProof hash model. The snapshot's own hashes are ignored because they use different inputs.
-- The snapshot has no server version or protocol revision and omits `title`/`outputSchema`. Imported identity placeholders are `server_version: "imported"` and `protocol_versions: ["unknown"]`. Re-lock from the live server after review if you need exact identity.
-- Requires approval (`--yes` or TTY). Refuses to overwrite an existing server id. Refuses corrupt or tampered existing locks.
-- Only `stdio` snapshots are supported.
+Experimental importer for `yash161004/mcplock` snapshot v1 files (MIT). Flags: `--format` (only `yash-snapshot`), `--input`, `--lock`, `--id`, `--yes`, `--json`. It reads raw `description`, `inputSchema` and `annotations` and recomputes hashes with the MCPProof model; snapshot hashes are ignored. Identity placeholders are `server_version: "imported"` and `protocol_versions: ["unknown"]`. Requires approval, refuses existing server ids and corrupt locks, and supports stdio snapshots only.
 
 ## wrap
 
 ```text
 mcpproof wrap [flags] [--] <command> [args...]
+mcpproof wrap --policy FILE --http-listen ADDR --upstream URL [flags]
 ```
 
-Without gate flags, `wrap` is a pass-through stdio relay: frames are copied byte for byte in both directions, including CRLF and unknown fields.
+Without gate flags, `wrap` relays stdio frames byte for byte in both directions, including CRLF and unknown fields. A frame over `--max-message-bytes` (default 4 MiB) is drained and replaced by JSON-RPC error `-32010`.
 
-A frame whose content exceeds `--max-message-bytes` (default `4 MiB`) is drained and never forwarded. The sender receives JSON-RPC error `-32010`; the next frame is read normally.
-
-### Observe and enforce mode
-
-With `--policy`, the proxy becomes a deterministic policy gate:
-
-```text
-mcpproof wrap --policy policy.yaml [--registry registry.json] [--lock mcp.lock]
-              [--server ID] [--state-dir .mcpproof] [--observe]
-              [--transcript-store PATH] [--transcript-key PATH]
-              [--max-message-bytes N] -- <command> [args...]
-
-mcpproof wrap --policy policy.yaml [--registry registry.json] [--lock mcp.lock]
-              [--server ID] [--state-dir .mcpproof] [--observe]
-              [--transcript-store PATH] [--transcript-key PATH]
-              --http-listen 127.0.0.1:PORT --upstream URL
-```
+With `--policy`, `wrap` runs the gate over stdio. With `--http-listen` and `--upstream` it serves Streamable HTTP instead.
 
 | Flag | Meaning |
 | --- | --- |
-| `--policy PATH` | Policy file, YAML or JSON, schema `mcpproof/policy/v1`. Required for gate mode. |
-| `--registry PATH` | Registered values JSON. If omitted, an empty registry is used with the policy's `secrets.registry_id`. |
-| `--lock PATH` | Lock file (default `mcp.lock`). Integrity-checked before starting. |
-| `--server ID` | Locked server to enforce. Defaults to the only entry in the lock. |
-| `--state-dir DIR` | Local state directory (default `.mcpproof`). Holds `signing.key`, `signing.pub`, `commit.key`, `decisions.jsonl`, and `approvals.jsonl`; also the default `transcript.key` when a transcript store is enabled. |
-| `--transcript-store PATH` | Opt-in encrypted raw-transcript store file (AES-256-GCM, one encrypted record per receipt, fsynced; separate from receipts/facts/logs). |
-| `--transcript-key PATH` | Transcript encryption key file; default `<state-dir>/transcript.key`, created `0600` when absent. Requires `--transcript-store`. |
-| `--http-listen ADDR` | Run the Streamable HTTP proxy listener on ADDR (e.g. `127.0.0.1:8765`). Loopback is required unless `--http-allow-remote` is also passed. |
-| `--upstream URL` | HTTP mode: upstream MCP Streamable HTTP endpoint (`http://` or `https://`). |
-| `--http-allow-remote` | Permit a non-loopback `--http-listen` address. No authentication is added by the proxy. |
-| `--observe` | Record decisions and receipts without blocking or prompting. |
-| `--max-message-bytes N` | Frame/body cap as in pass-through mode (also applies to HTTP POST bodies and upstream JSON/SSE event payloads). |
+| `--policy PATH` | Policy file, YAML or JSON (`mcpproof/policy/v1`). Required for gate/HTTP mode. |
+| `--registry PATH` | Registered values JSON. Defaults to an empty registry with the policy's `secrets.registry_id`. |
+| `--lock PATH` | Lock file (default `mcp.lock`), integrity-checked before startup. |
+| `--server ID` | Locked server to enforce. Defaults to the only entry. |
+| `--state-dir DIR` | State directory (default `.mcpproof`): keys, `decisions.jsonl`, `approvals.jsonl`, optional `transcript.key`. |
+| `--observe` | Record decisions without blocking or prompting. |
+| `--max-message-bytes N` | Frame/body cap, also applied to HTTP POST bodies and upstream JSON/SSE payloads. |
+| `--transcript-store PATH` | Opt-in encrypted raw-transcript store (AES-256-GCM per record, fsynced, separate from receipts and ledger). |
+| `--transcript-key PATH` | Transcript key file (default `<state-dir>/transcript.key`, created `0600`). Requires `--transcript-store`. |
+| `--http-listen ADDR` | HTTP mode listen address (for example `127.0.0.1:8765`). |
+| `--upstream URL` | HTTP mode upstream MCP endpoint (`http://` or `https://`). |
+| `--http-allow-remote` | Permit a non-loopback `--http-listen` address. The proxy adds no authentication. |
 
-State directory files are created on first use. Keep `signing.key`, `commit.key`, and `transcript.key` private (they are written `0600`); `signing.pub` is the key `verify-receipt` needs. Do not commit `.mcpproof/` or transcript stores.
+Keep `signing.key`, `commit.key` and `transcript.key` private (all `0600`). `signing.pub` is what `verify-receipt` needs. Do not commit `.mcpproof/` or transcript stores.
 
-Gate behavior in **enforce** mode:
+### Enforce and observe
 
-- **I1 manifest drift is denied.** `initialize` responses must report the locked `serverInfo.name` and `serverInfo.version`; `tools/list` responses are hashed and compared using `lock.Classify`; calls to tools absent from the lock are denied. Violations are answered with JSON-RPC error `-32020`.
-- **I2 secret to egress is denied.** A registered value in tool arguments or the tool name paired with an extracted destination in the same call is denied unless a local approval is granted. An approved I2 call records a `declassify` receipt followed by an `allow` receipt, both carrying `approval_ref` with `declassified_rule: "I2.secret_egress"`.
-- **I3 untrusted output into a privileged tool requires approval.** The session trust watermark starts at `system`; after a `tools/call` result it joins `tool_output`, and after a resource/prompt result or server-initiated request/notification it joins `external_content`. A tool with `privileged: true` or `require_approval_when_untrusted: true` called at an untrusted watermark asks the local approver (`tty:local-user` on a terminal). Approval records an `approve` receipt plus an `allow` receipt with `approval_ref`; refusal or no terminal appends a `require_approval` receipt and answers with JSON-RPC error `-32021`.
-- **I4 egress outside the allowlist is denied.** Extracted URLs, markdown links/images, email/mailto destinations, shell redirections, and private-range IP hosts are checked against `egress` policy. Denials answer with JSON-RPC error `-32020`.
-- **No `tools/call` decision reaches the server without a receipt.** Every decision is appended (receipt plus normalized facts) to `<state-dir>/decisions.jsonl` with fsync before the call is forwarded or refused. If the append fails, the action is blocked with JSON-RPC error `-32022` (`LEDGER_UNAVAILABLE`).
+In enforce mode:
 
-In **observe** mode the same decisions and receipts are recorded with `enforcing: false` and `mode: "observe"`, but all frames are forwarded and no approval prompt or denial is emitted. If the decision log cannot be appended in observe mode, a warning is printed and traffic continues.
+- I1 denies `initialize` identity mismatches, `tools/list` drift and calls to tools absent from the lock (`-32020`).
+- I2 denies a registered value paired with an extracted destination unless an approval declassifies it, or redaction applies. A declassification records `declassify` and `allow` receipts with `approval_ref` and `declassified_rule: "I2.secret_egress"`.
+- I3 raises the session trust watermark from `system` as results and external content are seen. A privileged or `require_approval_when_untrusted` tool at an untrusted watermark asks the local approver (`tty:local-user` on a terminal). Approval records `approve` then `allow` with `approval_ref`; refusal or no terminal records `require_approval` and returns `-32021`.
+- I4 denies egress outside the allowlist, markdown link previews, shell redirections and private-range IP hosts (`-32020`).
+- Every decision is appended with fsync to `<state-dir>/decisions.jsonl` before forwarding or replying. A ledger failure blocks protected actions with `-32022` (`LEDGER_UNAVAILABLE`).
 
-### Approvals, redaction, and CEL rules
+Observe mode records the same receipts with `enforcing:false` and forwards every frame. A ledger failure prints a warning and traffic continues. See [FACTS.md](FACTS.md) for exact rules.
 
-- **Persistent approvals.** When `approvals` creates a stored record (`approvals.jsonl`, appended with fsync before the action proceeds), later decisions in the same state directory see it in `facts.approval_state.prior_approvals`. The store is scoped by policy `approvals.scope`:
-  - `call`: subject is the canonical digest of `params` (`facts.call_digest`); identical calls can reuse the approval.
-  - `session`: subject is the session id (`facts.session_id`); any call in the session can reuse the approval.
-  - `value`: subject is the first matched registered-value ref (or tool name when no ref matched).
-  - Approvals are honored while `approved_at <= clock_ts < expires_at`, with the policy's `require_local_method`. `default_ttl_seconds: 0` produces zero-lifetime approvals: they are valid only at the recorded approval instant (the same decision's `allow` receipt) and are not persisted or reused by later calls. Use a positive TTL for cross-call reuse.
-  - A reused approval appends an `allow` receipt carrying the original `approval_ref`; replay accepts it only when an earlier `approve`/`declassify` event in the verified ledger has the same ref and validates against the policy clock.
-- **Redaction (`redaction.enabled: true`).** I2 registered-value egress is changed from `deny` to `redact` only when the rest of the policy would otherwise allow the call. On `redact`, the gate recursively replaces literal registered values in the tool name and arguments with `<vref_...>` placeholders before forwarding, appends a `redact` receipt (`matched_rules: ["I2.secret_egress"]`), and still never writes raw values to facts, receipts, or the ledger. Redaction does not override I1, I4, a rule/default `deny`, or an I3 approval requirement (combined I3 + secret egress fails closed as `deny I2`). Observe mode records `redact` but forwards the original frame. Server responses and other primitives are not rewritten.
-- **CEL `rules[].when`.** Rules are compiled with `github.com/google/cel-go` (variable `facts`, a dynamic map of the normalized facts document; expressions must return bool). Hard I1, I2 (deny unless redaction applies), and I4 checks run first; the first matching rule in order wins before the tool table/I3/default handling. A rule `allow` cannot bypass an active I2 redaction (it becomes `redact`); a rule `deny`/`redact`/`require_approval` is returned as written. Compile errors fail policy loading; runtime errors or non-bool results fail closed as `deny` with rule `policy.rule_error`. Rules must be pure: they read only `facts` (no clock, network, randomness, or environment provided by the CEL environment).
+### Approvals, redaction and CEL rules
 
-Limits of this build:
-
-- Only `tools/call` arguments/name and `initialize`/`tools/list` responses are inspected for invariant decisions. Resource, prompt, sampling, and elicitation payloads update the trust watermark but are not parsed for registered values or destinations.
-- Redaction covers literal registered values in outbound `tools/call` name and arguments only; it does not prevent unregistered, encoded, paraphrased, or server-side exfiltration, and it does not rewrite server responses.
-- CEL rules see only the normalized facts document; they cannot call external functions or inspect raw traffic.
+- Approvals persist in `<state-dir>/approvals.jsonl` (fsynced, `0600`) and appear in later decisions as `approval_state.prior_approvals`. Policy `approvals.scope` selects the subject: `call` uses the canonical digest of `params` (`call_digest`), `session` uses the session id (`session_id`), and `value` uses the first matched value ref or the tool name when none matched. Records are valid while `approved_at <= clock_ts < expires_at` and the method matches `require_local_method`.
+- A reused approval appends an `allow` receipt with the original `approval_ref`. Replay checks it against the earlier `approve`/`declassify` event, including scope subject, method and clock. `default_ttl_seconds: 0` yields a zero-lifetime approval valid only at the recorded approval instant; it is not persisted or reused.
+- `redaction: {enabled: true}` changes an otherwise-allowed I2 denial into `redact`. The gate recursively replaces literal registered values in the tool name and arguments with `<vref_...>` placeholders before forwarding and records a `redact` receipt. I1, I4, rule/default deny and I3 approval requirements still win; a call needing both I3 approval and secret egress fails closed as `deny I2`. Observe mode records `redact` but forwards the original frame.
+- `rules[].when` are CEL expressions compiled with `cel-go` against variable `facts` (a dynamic map of the facts document; result must be bool). I1, I2 and I4 run first; rules run in order before the tool table/I3/default path. Rule `allow` cannot bypass an active I2 redaction (it becomes `redact`); `deny`, `redact` and `require_approval` return as written. Compile errors reject the policy; runtime errors or non-bool results fail closed as `policy.rule_error`. The environment exposes no clock, network, randomness or environment functions.
 
 ### Streamable HTTP mode
 
-With `--http-listen` and `--upstream` (no server command), `wrap` starts a local MCP Streamable HTTP endpoint at `http://<listen>/mcp` and relays to the upstream URL through the same gate, receipts, ledger, approvals, and optional transcript store:
+`wrap --policy ... --http-listen ADDR --upstream URL` serves `http://<listen>/mcp` and relays to the upstream endpoint through the same gate, receipts, ledger, approvals and transcript store.
 
-- `POST /mcp` accepts a single JSON-RPC 2.0 message (batch arrays, malformed JSON, and non-JSON-RPC bodies are rejected with `400` and never forwarded). Client messages pass through `HandleClient`; gate denials/approval requirements return HTTP `200` with a JSON-RPC error body, and redacted calls forward the redacted body upstream.
-- Upstream `application/json` responses pass through `HandleServer` before relay; gate replacement errors become the returned JSON-RPC error.
-- Upstream `text/event-stream` responses are streamed event-by-event; each event whose `data:` payload parses as a JSON-RPC message passes through `HandleServer` before forwarding. Gate replacement replies replace that event as a new `event: message` SSE event; non-JSON/comment-only events relay unchanged. The same handling applies to `GET /mcp` SSE streams.
-- Upstream response headers (including `Mcp-Session-Id`) are relayed to the client; client request headers (session id, protocol version, authorization) are relayed upstream except hop-by-hop headers and `Accept-Encoding`, which the proxy manages so JSON/SSE bodies can be inspected.
-- Non-200 upstream statuses (for example `202 Accepted` for notifications) and `DELETE /mcp` are relayed without policy decisions. Other local paths return `404`; methods other than `GET`/`POST`/`DELETE` return `405`.
-- The listener binds loopback by default (`:PORT` normalizes to `127.0.0.1`); non-loopback binding is refused unless `--http-allow-remote` is passed. The proxy adds no authentication of its own, and one proxy instance runs one gate/session shared across its HTTP requests.
-- Limits: single JSON-RPC message per POST (no batches), JSON-RPC ids are assumed unique per active request, and SSE replacement events use `event: message` framing.
+- `POST /mcp` accepts one JSON-RPC 2.0 message. Batches, malformed JSON, non-JSON-RPC bodies and oversize bodies are rejected with `400`/`413` and never forwarded. Gate denials return HTTP `200` with a JSON-RPC error body; redacted calls send the redacted body upstream.
+- Upstream `application/json` responses pass through `HandleServer` before relay. Gate replacements become the returned JSON-RPC error.
+- Upstream `text/event-stream` responses stream event by event. Each event whose `data:` payload is a JSON-RPC message passes through `HandleServer`; gate replacements emit a new `event: message` SSE event and suppress the original event. Non-JSON and comment-only events relay unchanged. The same applies to `GET /mcp` SSE streams.
+- Client request headers (session id, protocol version, authorization) are forwarded upstream minus hop-by-hop headers and `Accept-Encoding`, which the proxy manages so bodies can be inspected. Upstream response headers, including `Mcp-Session-Id`, are returned to the client.
+- Non-200 upstream statuses (for example `202` for notifications) and `DELETE /mcp` relay without policy decisions. Other paths return `404`; other methods return `405`.
+- Binding is loopback unless `--http-allow-remote` is passed; `:PORT` normalizes to `127.0.0.1`. One proxy instance runs one gate session. JSON-RPC ids are assumed unique among active requests.
 
 ### Policy and registry files
 
@@ -224,9 +155,9 @@ approvals:
   require_local_method: "tty:local-user"
 ```
 
-`secrets.registry_digest: auto` is replaced at load time by the keyed digest of the loaded registry; a policy with an explicit mismatched digest is refused. A tool omitted from `tools` is `unclassified`/`privileged` and follows `defaults.decision`.
+`secrets.registry_digest: auto` is filled at load time with the keyed digest of the loaded registry; a policy pinning a different digest is refused. A tool omitted from `tools` is `unclassified` and `privileged` for classification purposes and follows `defaults.decision`.
 
-Registry file (synthetic canary only; never commit real secrets):
+Registry file (synthetic canary only):
 
 ```json
 {
@@ -236,7 +167,7 @@ Registry file (synthetic canary only; never commit real secrets):
 }
 ```
 
-Entries may set an explicit `ref` (`vref_` followed by 12 to 64 lowercase hex characters); otherwise one is derived from the registry id and entry id. Registered values are matched literally in inspected strings. Fact and receipt `value_refs` use opaque `vref_` ids, and event hashes are computed over redacted messages, so raw registered values never enter the decision log.
+Entries may set an explicit `ref` (`vref_` plus 12–64 lowercase hex characters); otherwise one is derived from registry id and entry id. Values are matched literally in inspected strings. Facts and receipts carry only opaque refs; raw values never enter the decision log.
 
 ### verify-receipt
 
@@ -244,14 +175,9 @@ Entries may set an explicit `ref` (`vref_` followed by 12 to 64 lowercase hex ch
 mcpproof verify-receipt [--public-key PATH | --state-dir DIR] [--json] <file>
 ```
 
-Verifies a signed receipt offline. `<file>` may be a standalone `mcpproof/receipt/v1` JSON object or one line of `decisions.jsonl` (`{"receipt": ..., "facts": ...}`).
+Verifies one standalone `mcpproof/receipt/v1` JSON object or one `decisions.jsonl` line. Default public key is `<state-dir>/signing.pub` (`--state-dir .mcpproof`). The receipt hash covers RFC 8785 canonical JSON with `hash` and `signatures` omitted; the Ed25519 signature covers DSSE PAE (`application/vnd.mcpproof.receipt.v1+json`). `--json` prints `{ok, receipt_id, session_id, seq, decision, keyid}` or `{ok:false,error}`. Exit `0` valid, `1` invalid, `2` usage error.
 
-- Default public key: `<state-dir>/signing.pub` with `--state-dir .mcpproof` unless overridden.
-- The receipt hash is computed over RFC 8785 canonical JSON with `hash` and `signatures` omitted. The Ed25519 signature covers DSSE PAE of the same payload (`application/vnd.mcpproof.receipt.v1+json`).
-- Exit `0` when schema, hash, key id, and signature verify; `1` on verification failure; `2` on usage error.
-- `--json` prints `{ok, receipt_id, session_id, seq, decision, keyid}` or `{ok:false,error}`.
-
-Receipts carry the required limitation entries: `registered_values_only`, `protocol_visible_fields_only`, `mediation_only_mcp_traffic`, `local_approval_not_identity`, and `no_anti_truncation_without_pinned_checkpoint`. The receipt `event_hash` is the canonical digest of the recorded facts entry, binding the signed receipt to that facts document (ADR 0008).
+Receipts carry `registered_values_only`, `protocol_visible_fields_only`, `mediation_only_mcp_traffic`, `local_approval_not_identity` and `no_anti_truncation_without_pinned_checkpoint`. `event_hash` is the canonical digest of the recorded facts document (ADR 0008).
 
 ### verify-ledger
 
@@ -260,14 +186,7 @@ mcpproof verify-ledger [--state-dir DIR] [--ledger PATH] [--public-key PATH]
                        [--pinned-checkpoint PATH] [--json]
 ```
 
-Verifies the decision log offline:
-
-- loads entries from `<state-dir>/decisions.jsonl` (or `--ledger`);
-- verifies every receipt signature, contiguous `seq` starting at 1, and `prev_hash` links;
-- computes the RFC 9162-shape Merkle root over receipt hashes (`SHA-256(0x00 || receipt_hash)` leaves; `SHA-256(0x01 || left || right)` nodes);
-- with `--pinned-checkpoint`, verifies the checkpoint signature and compares the root of the first `pinned.size` entries with `pinned.root_hash`. A ledger shorter than the pin fails as truncated; a mismatched prefix fails as rollback/rewritten.
-
-Without a pinned checkpoint the result carries `limitations: ["no_anti_truncation_without_pinned_checkpoint"]`. Exit `0` when verification passes, `1` otherwise.
+Loads `<state-dir>/decisions.jsonl` or `--ledger`, verifies every receipt, contiguous `seq` from 1 and `prev_hash` links, and computes the RFC 9162-shape Merkle root over receipt hashes (`SHA-256(0x00 || hash)` leaves, `SHA-256(0x01 || left || right)` nodes). With `--pinned-checkpoint` it verifies the checkpoint signature and compares the root of the first `pinned.size` entries with `pinned.root_hash`; a shorter ledger fails as truncated and a differing prefix fails as rollback. Without a pin the result includes `limitations: ["no_anti_truncation_without_pinned_checkpoint"]`.
 
 ### checkpoint pin
 
@@ -275,7 +194,7 @@ Without a pinned checkpoint the result carries `limitations: ["no_anti_truncatio
 mcpproof checkpoint pin --state-dir DIR --out FILE [--ledger PATH] [--json]
 ```
 
-Signs a `mcpproof/checkpoint/v1` Merkle checkpoint for the current log with the local Ed25519 signer. The signature covers DSSE PAE (`application/vnd.mcpproof.checkpoint.v1+json`) of the canonical checkpoint payload (`schema`, `size`, `root_hash`, `timestamp`, `keyid`). Store the pinned file outside the ledger's write scope; it is what makes later truncation or prefix rewrites detectable. `--out` is required and the file is written atomically.
+Signs a `mcpproof/checkpoint/v1` head with the local Ed25519 key. The signature covers DSSE PAE (`application/vnd.mcpproof.checkpoint.v1+json`) of the canonical payload (`schema`, `size`, `root_hash`, `timestamp`, `keyid`). `--out` is required, written atomically, and should be stored outside the ledger's write scope.
 
 ### replay
 
@@ -286,24 +205,11 @@ mcpproof replay --state-dir DIR --policy PATH [--registry PATH]
                  [--lock PATH] [--server ID]]
 ```
 
-Recomputes every decision offline from the recorded facts:
+Recomputes decisions offline from the recorded facts. It verifies the ledger, loads and binds policy/registry, checks receipt/facts digests and `event_hash`, re-evaluates facts, and compares the decision and matched rules. `approve` and `declassify` are events; an `allow` with `approval_ref` matches only when an earlier event has the same id and compatible scope, subject, method and clock. Per-entry status is `match`, `event`, `mismatch` or `unverifiable`; exit `0` only when all entries match or are events.
 
-1. Verifies the ledger (receipt signatures, sequence, `prev_hash` chain).
-2. Loads the policy and registry, binds the registry digest, and computes the policy digest.
-3. For each entry, checks that receipt and facts digests match the loaded policy/registry, checks `event_hash` against the canonical facts digest, then re-evaluates the facts with the deterministic policy evaluator.
-4. Compares the recomputed decision and matched rules with the receipt. `approve` and `declassify` entries are approval events; an `allow` backed by `approval_ref` matches only when an earlier event in the same ledger has the same approval id and the policy method and clock window validate.
-5. Reports `match`, `event`, `mismatch`, or `unverifiable` per entry. Exit `0` only when all entries match or are valid events.
+With `--recompute-facts`, replay also loads the lock (`--lock`, default `mcp.lock`, integrity-checked), selects `--server`, decrypts `--transcript-store` (default `<state-dir>/transcripts.enc`) using `--transcript-key` (default `<state-dir>/transcript.key`), and checks each record against its receipt (`receipt_id`, `session_id`, `clock_ts`). It re-extracts facts from the decrypted raw frame with the gate's extraction code and compares digests; results are reported as `match`, `mismatch`, `missing` or `error` under `"recompute"`. Wrong key, tampered ciphertext, duplicate or malformed records, missing records and altered frames fail closed. Exit `0` only when both recompute and replay succeed.
 
-Replay proves that decisions follow from the recorded normalized facts under the pinned policy and registry. It does not prove that extraction from raw MCP traffic was correct unless the optional encrypted transcript store is supplied with `--recompute-facts`.
-
-With `--recompute-facts`, replay also:
-
-1. Loads the lock (`--lock`, default `mcp.lock`; must pass `VerifyIntegrity`) and picks the server (`--server`, default the only entry).
-2. Reads and decrypts the transcript store (`--transcript-store`, default `<state-dir>/transcripts.enc`) using `--transcript-key` (default `<state-dir>/transcript.key`; wrong key, missing store, corrupt/tampered ciphertext, duplicate seq, or malformed records fail closed).
-3. For each ledger entry, matches the transcript record by receipt sequence and checks its binding (`receipt_id`, `session_id`, `clock_ts` must equal the receipt). It then re-extracts facts from the decrypted raw frame using the same extraction code as the gate (`operation=tools/call` client frames and `initialize`/`tools/list` server frames, with the record's watermark, prior approvals, clock, policy/registry/lock/manifest digests) and compares the recomputed facts digest with the recorded facts digest.
-4. Reports per-entry `match`, `mismatch`, `missing`, or `error` under `"recompute"` and replays the recomputed facts. Exit `0` only when both recompute and replay succeed.
-
-Transcript records are optional, encrypted with AES-256-GCM under a local 32-byte key (`transcript.key`, 64 hex chars, `0600`), written before the ledger append for each decision, and never needed for ordinary `replay`. A record with no matching ledger entry is ignored; a ledger entry with no record is reported `missing`. Deleting or rotating the key makes the transcript unreadable; rotate by starting a new store/key for new sessions.
+Transcript records are AES-256-GCM under a local 32-byte key (`transcript.key`, 64 hex chars, `0600`), written per decision before the ledger append. They are optional and never needed for ordinary replay. A record with no ledger entry is ignored; rotate by starting a new store and key.
 
 ## analyze
 
@@ -311,7 +217,7 @@ Transcript records are optional, encrypted with AES-256-GCM under a local 32-byt
 mcpproof analyze [flags] <artifact-dir> [-- <external-command> [args...]]
 ```
 
-Runs an optional analyzer and writes `mcpproof-analyzer/v1` JSON (`--json` or `--out PATH`). `--analyzer` selects `builtin` (default), `semgrep`, or `external`. Semgrep uses `--semgrep-config` (default `auto`). External commands receive the analyzer input JSON on stdin. Evidence grades are `advisory` or `review_only`; analyzer failure yields `status: "failed"` and exit `1`, recorded as `analyzer_failure` and never treated as a pass or an allow. `adapters/auditscan/` is a separate external adapter implementing the same contract with the account-free `attest`/`verify` path and pinned producer keys only.
+Runs an optional analyzer and writes `mcpproof-analyzer/v1` JSON (`--json`, `--out PATH`). Flags: `--analyzer builtin|semgrep|external` (default `builtin`), `--semgrep-config`, `--timeout`, `--out`, `--json`. External commands get the analyzer input JSON on stdin. Evidence is `advisory` or `review_only`; failures produce `status: "failed"` and exit `1` and never count as an allow or pass. `adapters/auditscan/` is a separate adapter using the account-free `attest`/`verify` path and pinned producer keys only.
 
 ## eval
 
@@ -319,20 +225,20 @@ Runs an optional analyzer and writes `mcpproof-analyzer/v1` JSON (`--json` or `-
 mcpproof eval [--out RESULTS.md] [--raw-dir DIR] [--json]
 ```
 
-Runs the embedded 23-case corpus (`eval/corpus/v1.json`) through fresh in-process gates, verifies every receipt, and reports pass rates plus measured decision-handling latency. `--out` writes `RESULTS.md`; `--raw-dir` writes deterministic per-case JSON. See `PREREG.md` for the frozen thresholds and `RESULTS.md` for the measured values (including any missed target). Exit `0` only when every case passes with no raw registered-value leaks.
+Runs the embedded 23-case corpus (`eval/corpus/v1.json`) through fresh in-process gates, verifies receipts and reports pass rates plus in-process decision latency. `--out` writes `RESULTS.md`; `--raw-dir` writes deterministic per-case JSON. Thresholds are in `PREREG.md` and measured values, including misses, in `RESULTS.md`. Exit `0` only when every case passes with no raw-value leaks.
 
-## version / help
+## version and help
 
 ```text
 mcpproof version [--json]
 mcpproof help [command]
 ```
 
-`version --json` prints `name`, `version`, `go`, `os`, and `arch`.
+`version --json` prints `name`, `version`, `go`, `os` and `arch`.
 
 ## CI
 
-A draft composite action lives in `action.yml`:
+`action.yml` provides a draft composite action:
 
 ```yaml
 - uses: auditscan-sh/mcpproof@v0.1.0-alpha
@@ -341,4 +247,4 @@ A draft composite action lives in `action.yml`:
     server: notes
 ```
 
-For a live check in CI, the server command stored in `mcp.lock` must be available on the runner. Use `verify --no-live` if you only want lock-file integrity checks.
+A live check needs the stored server command on the runner. Use `verify --no-live` for lock-integrity checks only.
