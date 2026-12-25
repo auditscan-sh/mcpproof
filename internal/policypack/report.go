@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/auditscan-sh/mcpproof/internal/evidence"
 	"github.com/auditscan-sh/mcpproof/internal/jcs"
 )
 
@@ -168,28 +169,81 @@ type Finding struct {
 	EvidenceExcerpt string `json:"evidence_excerpt"`
 }
 
+// ReportMeta is the production AuditScan report metadata. Canonicalization is
+// the signing canonicalization, content_digest identifies the inspected
+// artifact, files_scanned is a count, and verdict is the advisory label
+// "capability-evidence-only" (never malicious/safe).
+type ReportMeta struct {
+	Canonicalization string `json:"canonicalization,omitempty"`
+	ContentDigest    string `json:"content_digest,omitempty"`
+	FilesScanned     *int   `json:"files_scanned,omitempty"`
+	Verdict          string `json:"verdict,omitempty"`
+}
+
 // Report is an AuditScan skill report (auditscan/skill-report/v1). It carries
 // observed capabilities and static findings, never a binary malicious/safe
 // verdict; strict decoding rejects unknown members such as "verdict".
+// Meta and RulesVersion are production AuditScan fields. SignatureKeyID,
+// SignatureAlg and SignatureCanonicalization retain signature-object
+// metadata for verification and are never re-serialized.
 type Report struct {
-	Schema         string       `json:"schema"`
-	ReportID       string       `json:"report_id"`
-	GeneratedAt    string       `json:"generated_at"`
-	ScannerVersion string       `json:"scanner_version"`
-	Target         ReportTarget `json:"target"`
-	Risk           string       `json:"risk"`
-	Summary        string       `json:"summary"`
-	Capabilities   []Capability `json:"capabilities"`
-	Findings       []Finding    `json:"findings"`
-	Limitations    []string     `json:"limitations"`
-	Signature      string       `json:"signature"`
+	Schema                    string       `json:"schema"`
+	ReportID                  string       `json:"report_id"`
+	GeneratedAt               string       `json:"generated_at"`
+	ScannerVersion            string       `json:"scanner_version"`
+	Target                    ReportTarget `json:"target"`
+	Risk                      string       `json:"risk"`
+	Summary                   string       `json:"summary"`
+	Capabilities              []Capability `json:"capabilities"`
+	Findings                  []Finding    `json:"findings"`
+	Limitations               []string     `json:"limitations"`
+	Meta                      *ReportMeta  `json:"meta,omitempty"`
+	RulesVersion              string       `json:"rules_version,omitempty"`
+	Signature                 string       `json:"signature"`
+	SignatureKeyID            string       `json:"-"`
+	SignatureAlg              string       `json:"-"`
+	SignatureCanonicalization string       `json:"-"`
 }
 
 type ReportSignatureObject struct {
-	KeyID       string `json:"keyid,omitempty"`
-	KeyIDLegacy string `json:"key_id,omitempty"`
-	Alg         string `json:"alg,omitempty"`
-	Signature   string `json:"signature"`
+	KeyID            string `json:"keyid,omitempty"`
+	KeyIDLegacy      string `json:"key_id,omitempty"`
+	Alg              string `json:"alg,omitempty"`
+	Canonicalization string `json:"canonicalization,omitempty"`
+	Signature        string `json:"signature"`
+}
+
+// liveSigned reports whether the report uses the production AuditScan
+// signature object/canonicalization rather than the legacy DSSE form.
+func (r *Report) liveSigned() bool {
+	return r != nil && strings.TrimSpace(r.SignatureCanonicalization) == CanonicalizationSortedUTF8
+}
+
+// MarshalJSON renders the report in wire shape. Production signed reports
+// keep their signature object ({keyid, alg, canonicalization, signature});
+// legacy and unsigned local reports keep the plain string signature form.
+func (r Report) MarshalJSON() ([]byte, error) {
+	type reportAlias Report
+	aux := struct {
+		*reportAlias
+		Signature any `json:"signature"`
+	}{reportAlias: (*reportAlias)(&r)}
+	if r.Signature != "" && (r.SignatureCanonicalization != "" || r.SignatureKeyID != "" || r.SignatureAlg != "") {
+		sig := map[string]any{"signature": r.Signature}
+		if r.SignatureKeyID != "" {
+			sig["keyid"] = r.SignatureKeyID
+		}
+		if r.SignatureAlg != "" {
+			sig["alg"] = r.SignatureAlg
+		}
+		if r.SignatureCanonicalization != "" {
+			sig["canonicalization"] = r.SignatureCanonicalization
+		}
+		aux.Signature = sig
+	} else {
+		aux.Signature = r.Signature
+	}
+	return json.Marshal(aux)
 }
 
 // UnmarshalJSON strictly decodes a report. The signature member may be a
@@ -208,6 +262,8 @@ func (r *Report) UnmarshalJSON(data []byte) error {
 		Capabilities   []Capability    `json:"capabilities"`
 		Findings       []Finding       `json:"findings"`
 		Limitations    []string        `json:"limitations"`
+		Meta           *ReportMeta     `json:"meta"`
+		RulesVersion   string          `json:"rules_version"`
 		Signature      json.RawMessage `json:"signature"`
 	}
 	if err := dec.Decode(&aux); err != nil {
@@ -218,6 +274,7 @@ func (r *Report) UnmarshalJSON(data []byte) error {
 		return errors.New("policypack: trailing data in report")
 	}
 	sig := ""
+	var sigKeyID, sigAlg, sigCanon string
 	if raw := bytes.TrimSpace(aux.Signature); len(raw) > 0 {
 		switch raw[0] {
 		case '"':
@@ -238,7 +295,16 @@ func (r *Report) UnmarshalJSON(data []byte) error {
 			if obj.Signature == "" {
 				return errors.New("policypack: report signature object has empty signature")
 			}
+			if obj.KeyID != "" && obj.KeyIDLegacy != "" && obj.KeyID != obj.KeyIDLegacy {
+				return errors.New("policypack: report signature keyid and key_id disagree")
+			}
 			sig = obj.Signature
+			sigKeyID = obj.KeyID
+			if sigKeyID == "" {
+				sigKeyID = obj.KeyIDLegacy
+			}
+			sigAlg = obj.Alg
+			sigCanon = obj.Canonicalization
 		default:
 			return errors.New("policypack: report signature must be a string or object")
 		}
@@ -247,7 +313,9 @@ func (r *Report) UnmarshalJSON(data []byte) error {
 		Schema: aux.Schema, ReportID: aux.ReportID, GeneratedAt: aux.GeneratedAt,
 		ScannerVersion: aux.ScannerVersion, Target: aux.Target, Risk: aux.Risk,
 		Summary: aux.Summary, Capabilities: aux.Capabilities, Findings: aux.Findings,
-		Limitations: aux.Limitations, Signature: sig,
+		Limitations: aux.Limitations, Meta: aux.Meta, RulesVersion: aux.RulesVersion,
+		Signature: sig, SignatureKeyID: sigKeyID, SignatureAlg: sigAlg,
+		SignatureCanonicalization: sigCanon,
 	}
 	return nil
 }
@@ -373,16 +441,48 @@ func (r *Report) Validate() error {
 			return fmt.Errorf("policypack: limitations[%d] must not be empty", i)
 		}
 	}
-	if r.Signature != "" {
+	if r.Meta != nil {
+		if r.Meta.Canonicalization != "" && r.Meta.Canonicalization != CanonicalizationSortedUTF8 {
+			return fmt.Errorf("policypack: meta.canonicalization %q is not supported", r.Meta.Canonicalization)
+		}
+		if r.Meta.ContentDigest != "" {
+			if err := ValidateDigest(r.Meta.ContentDigest); err != nil {
+				return fmt.Errorf("policypack: meta.content_digest: %w", err)
+			}
+		}
+		if r.Meta.FilesScanned != nil && *r.Meta.FilesScanned < 0 {
+			return errors.New("policypack: meta.files_scanned must not be negative")
+		}
+		if r.Meta.Verdict != "" && r.Meta.Verdict != "capability-evidence-only" {
+			return fmt.Errorf("policypack: meta.verdict %q is not an advisory capability-evidence label", r.Meta.Verdict)
+		}
+	}
+	if r.SignatureAlg != "" && !strings.EqualFold(r.SignatureAlg, "ed25519") {
+		return fmt.Errorf("policypack: signature.alg %q is not supported", r.SignatureAlg)
+	}
+	if r.SignatureCanonicalization != "" && r.SignatureCanonicalization != CanonicalizationSortedUTF8 {
+		return fmt.Errorf("policypack: signature.canonicalization %q is not supported", r.SignatureCanonicalization)
+	}
+	if r.SignatureCanonicalization != "" && !strings.EqualFold(r.SignatureAlg, "ed25519") {
+		return errors.New("policypack: production report signature requires alg ed25519")
+	}
+	if r.Signature == "" {
+		if r.SignatureCanonicalization != "" || r.SignatureKeyID != "" || r.SignatureAlg != "" {
+			return errors.New("policypack: unsigned report carries signature metadata")
+		}
+	} else {
 		if err := validateSignatureString(r.Signature); err != nil {
 			return fmt.Errorf("policypack: report %w", err)
+		}
+		if r.SignatureCanonicalization != "" && strings.TrimSpace(r.SignatureKeyID) == "" {
+			return errors.New("policypack: signed report requires signature.keyid")
 		}
 	}
 	return nil
 }
 
-// CanonicalPayload returns RFC 8785 canonical JSON of the report with the
-// signature member removed.
+// CanonicalPayload returns the legacy RFC 8785 canonical JSON of the report
+// with the signature member removed (the payload inside DSSE PAE).
 func (r *Report) CanonicalPayload() ([]byte, error) {
 	if r == nil {
 		return nil, errors.New("policypack: nil report")
@@ -399,8 +499,23 @@ func (r *Report) CanonicalPayload() ([]byte, error) {
 	return jcs.Canonicalize(m)
 }
 
-// SigningInput returns DSSEPAE(ReportPayloadType, canonical payload).
+// LiveCanonicalPayload returns the production AuditScan
+// json-sorted-utf8-v1 canonical JSON of the report with the top-level
+// signature member removed.
+func (r *Report) LiveCanonicalPayload() ([]byte, error) {
+	if r == nil {
+		return nil, errors.New("policypack: nil report")
+	}
+	return canonicalJSONSortedUTF8NoSignature(r)
+}
+
+// SigningInput returns the bytes signed for the report: plain canonical JSON
+// for production AuditScan reports (json-sorted-utf8-v1), or legacy
+// DSSEPAE(ReportPayloadType, RFC 8785 canonical payload) otherwise.
 func (r *Report) SigningInput() ([]byte, error) {
+	if r.liveSigned() {
+		return r.LiveCanonicalPayload()
+	}
 	payload, err := r.CanonicalPayload()
 	if err != nil {
 		return nil, err
@@ -439,6 +554,11 @@ func (r *Report) VerifyReportSignature(pub ed25519.PublicKey) error {
 	}
 	if r.Signature == "" {
 		return fmt.Errorf("%w: report is unsigned", ErrSignature)
+	}
+	if keyID := strings.TrimSpace(r.SignatureKeyID); keyID != "" {
+		if keyID != AuditScanKeyID(pub) && keyID != evidence.KeyID(pub) {
+			return fmt.Errorf("%w: report keyid %q does not match public key", ErrSignature, keyID)
+		}
 	}
 	rawSig, err := base64.StdEncoding.DecodeString(r.Signature)
 	if err != nil {

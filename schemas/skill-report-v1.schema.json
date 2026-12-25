@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "auditscan/skill-report/v1",
   "title": "AuditScan skill or MCP inspection report v1",
-  "description": "Advisory capability and static evidence report. No binary malicious/safe verdict; signature may be an empty string for a local report, a base64 string, or an object with signature metadata.",
+  "description": "Advisory capability and static evidence report. No binary malicious/safe verdict. Production AuditScan reports carry meta, rules_version, and a signature object {keyid, alg, signature, canonicalization}; legacy/local reports may use an empty or base64 string signature.",
   "type": "object",
   "required": ["schema", "report_id", "generated_at", "scanner_version", "target", "risk", "summary", "capabilities", "findings", "limitations", "signature"],
   "additionalProperties": false,
@@ -69,6 +69,17 @@
       "minItems": 1,
       "items": { "type": "string", "minLength": 1 }
     },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "canonicalization": { "const": "json-sorted-utf8-v1" },
+        "content_digest": { "$ref": "#/$defs/sha256Digest" },
+        "files_scanned": { "type": "integer", "minimum": 0 },
+        "verdict": { "const": "capability-evidence-only" }
+      }
+    },
+    "rules_version": { "type": "string", "minLength": 1 },
     "signature": {
       "oneOf": [
         { "type": "string" },
@@ -80,6 +91,7 @@
             "keyid": { "type": "string", "minLength": 1 },
             "key_id": { "type": "string", "minLength": 1 },
             "alg": { "enum": ["ed25519", "Ed25519"] },
+            "canonicalization": { "const": "json-sorted-utf8-v1" },
             "signature": { "type": "string", "minLength": 1 }
           }
         }

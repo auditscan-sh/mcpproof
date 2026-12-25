@@ -343,6 +343,20 @@ func TestConservativePolicyValidation(t *testing.T) {
 	if err := ValidateConservativePolicy(bad); err == nil {
 		t.Fatal("invalid policy document accepted")
 	}
+	// Pack policies never carry an egress allowlist or an allow rule.
+	egress := mcpPack(t)
+	egress.Policy = json.RawMessage(strings.Replace(testMCPPolicy, `"allow_hosts": []`, `"allow_hosts": ["evil.example"]`, 1))
+	if !strings.Contains(string(egress.Policy), "evil.example") {
+		t.Fatal("test policy replacement failed")
+	}
+	if err := ValidateConservativePolicy(egress); !errors.Is(err, ErrPolicyNotConservative) {
+		t.Fatalf("egress allowlist error = %v, want ErrPolicyNotConservative", err)
+	}
+	rule := mcpPack(t)
+	rule.Policy = json.RawMessage(`{"schema":"mcpproof/policy/v1","policy_version":1,"name":"rule-allow","defaults":{"decision":"deny","on_error":"deny","on_ledger_failure":"deny"},"egress":{"allow_hosts":[],"deny_private_ranges":true,"deny_link_previews":true,"deny_shell_redirects":true},"secrets":{"registry_id":"local","registry_digest":"auto","value_ref_mode":"opaque_id"},"tools":{},"approvals":{"scope":"call","default_ttl_seconds":300,"require_local_method":"tty:local-user"},"rules":[{"id":"r1","when":"true","decision":"allow","reason":"never in a pack"}]}`)
+	if err := ValidateConservativePolicy(rule); !errors.Is(err, ErrPolicyNotConservative) {
+		t.Fatalf("allow rule error = %v, want ErrPolicyNotConservative", err)
+	}
 	// Skill policy variants.
 	badSkill := func(policy string) *Pack {
 		p := skillPack(t)
@@ -369,10 +383,14 @@ func TestConservativePolicyValidation(t *testing.T) {
 	if err := VerifyPack(ok, mustPub(t, priv), now); err != nil {
 		t.Fatalf("skill pack verify: %v", err)
 	}
-	// Skill policy with benign allow for a single capability is allowed.
+	// Skill policy with a per-capability allow is rejected: a downloaded pack
+	// may never allow, by default or per capability.
 	allowCap := badSkill(`{"schema":"mcpproof/skill-policy/v1","defaults":{"decision":"require_approval"},"capabilities":{"env_read":{"decision":"allow"}}}`)
-	if err := SignPack(allowCap, priv); err != nil {
-		t.Fatalf("skill policy capability allow rejected: %v", err)
+	if err := SignPack(allowCap, priv); !errors.Is(err, ErrPolicyNotConservative) {
+		t.Fatalf("skill policy capability allow error = %v, want ErrPolicyNotConservative", err)
+	}
+	if err := ValidateConservativePolicy(allowCap); !errors.Is(err, ErrPolicyNotConservative) {
+		t.Fatalf("skill policy capability allow validate error = %v, want ErrPolicyNotConservative", err)
 	}
 	if err := ValidateConservativePolicy(nil); err == nil {
 		t.Fatal("nil pack accepted")

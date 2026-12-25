@@ -19,27 +19,25 @@ import (
 // MaxKeyFileBytes bounds a trusted-key file.
 const MaxKeyFileBytes = 1 << 20
 
-// TrustedKeySet is a set of trusted Ed25519 public keys indexed by key id and
-// in file order (used when verifying key-id-less documents such as reports).
+// TrustedKeySet is a set of trusted Ed25519 public keys indexed by both the
+// production AuditScan key id (sha256(raw pub)[:16] hex) and the legacy
+// evidence key id ("k_" + sha256(raw pub)[:8] hex). Each trusted public key
+// is accepted under either derived id; arbitrary claimed key ids never match.
 type TrustedKeySet struct {
 	Keys    []ed25519.PublicKey
 	byKeyID map[string]ed25519.PublicKey
+	seen    map[string]struct{}
 }
 
 // NewTrustedKeySet builds a key set, rejecting malformed keys and duplicate
-// key ids.
+// keys.
 func NewTrustedKeySet(keys ...ed25519.PublicKey) (*TrustedKeySet, error) {
-	set := &TrustedKeySet{byKeyID: make(map[string]ed25519.PublicKey, len(keys))}
+	set := &TrustedKeySet{}
 	for _, k := range keys {
 		if len(k) != ed25519.PublicKeySize {
 			return nil, errors.New("policypack: invalid Ed25519 public key")
 		}
-		id := evidence.KeyID(k)
-		if _, dup := set.byKeyID[id]; dup {
-			continue
-		}
-		set.Keys = append(set.Keys, k)
-		set.byKeyID[id] = k
+		set.add(k)
 	}
 	if len(set.Keys) == 0 {
 		return nil, errors.New("policypack: at least one trusted public key is required")
@@ -55,7 +53,8 @@ func (s *TrustedKeySet) Len() int {
 	return len(s.Keys)
 }
 
-// Lookup returns the trusted key with the given key id.
+// Lookup returns the trusted key with the given key id (production or
+// legacy derived id).
 func (s *TrustedKeySet) Lookup(keyID string) (ed25519.PublicKey, bool) {
 	if s == nil {
 		return nil, false
@@ -64,23 +63,35 @@ func (s *TrustedKeySet) Lookup(keyID string) (ed25519.PublicKey, bool) {
 	return k, ok
 }
 
-// Add appends keys not already present and returns how many were added.
-func (s *TrustedKeySet) Add(keys ...ed25519.PublicKey) int {
+// add inserts pub once and indexes it under both derived key id forms.
+func (s *TrustedKeySet) add(pub ed25519.PublicKey) bool {
+	if s == nil || len(pub) != ed25519.PublicKeySize {
+		return false
+	}
 	if s.byKeyID == nil {
 		s.byKeyID = make(map[string]ed25519.PublicKey)
 	}
+	if s.seen == nil {
+		s.seen = make(map[string]struct{})
+	}
+	raw := string(pub)
+	if _, dup := s.seen[raw]; dup {
+		return false
+	}
+	s.seen[raw] = struct{}{}
+	s.Keys = append(s.Keys, pub)
+	s.byKeyID[AuditScanKeyID(pub)] = pub
+	s.byKeyID[evidence.KeyID(pub)] = pub
+	return true
+}
+
+// Add appends keys not already present and returns how many were added.
+func (s *TrustedKeySet) Add(keys ...ed25519.PublicKey) int {
 	added := 0
 	for _, k := range keys {
-		if len(k) != ed25519.PublicKeySize {
-			continue
+		if s.add(k) {
+			added++
 		}
-		id := evidence.KeyID(k)
-		if _, dup := s.byKeyID[id]; dup {
-			continue
-		}
-		s.Keys = append(s.Keys, k)
-		s.byKeyID[id] = k
-		added++
 	}
 	return added
 }
@@ -106,7 +117,11 @@ func (s *TrustedKeySet) HasKeyID(keyID string) bool {
 	return ok
 }
 
-// VerifyReport tries each trusted key against r's signature.
+// VerifyReport verifies r's signature. Production AuditScan reports carry a
+// signature object with a keyid and json-sorted-utf8-v1 canonicalization; the
+// keyid must match a trusted key and no other key is tried. Legacy reports
+// (string signature or signature object without canonicalization) use DSSE
+// PAE and try trusted keys (or the keyid-matching key when one is present).
 func (s *TrustedKeySet) VerifyReport(r *Report) error {
 	if err := r.Validate(); err != nil {
 		return err
@@ -116,6 +131,23 @@ func (s *TrustedKeySet) VerifyReport(r *Report) error {
 	}
 	if r.Signature == "" {
 		return fmt.Errorf("%w: report is unsigned", ErrSignature)
+	}
+	if r.liveSigned() {
+		if strings.TrimSpace(r.SignatureKeyID) == "" {
+			return fmt.Errorf("%w: signed report has no signature.keyid", ErrSignature)
+		}
+		pub, ok := s.Lookup(r.SignatureKeyID)
+		if !ok {
+			return fmt.Errorf("%w: untrusted report keyid %q", ErrSignature, r.SignatureKeyID)
+		}
+		return r.VerifyReportSignature(pub)
+	}
+	if keyID := strings.TrimSpace(r.SignatureKeyID); keyID != "" {
+		pub, ok := s.Lookup(keyID)
+		if !ok {
+			return fmt.Errorf("%w: untrusted report keyid %q", ErrSignature, keyID)
+		}
+		return r.VerifyReportSignature(pub)
 	}
 	for _, k := range s.Keys {
 		if err := r.VerifyReportSignature(k); err == nil {

@@ -2,14 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "mcpproof/policy-pack/v1",
   "title": "MCPProof signed policy pack v1",
-  "description": "Target-bound, Ed25519/DSSE signed conservative policy pack. Signature covers RFC 8785 canonical JSON of the pack with signature removed. Updated by AuditScan /v1/policy-packs.",
+  "description": "Target-bound, Ed25519-signed conservative policy pack. Production AuditScan packs use alg ed25519, keyid, plain integer versions such as \"1\", and json-sorted-utf8-v1 canonical JSON with the top-level signature removed. Legacy MCPProof fixtures use key_id and DSSE PAE over RFC 8785 canonical JSON.",
   "type": "object",
   "required": ["schema", "pack_id", "version", "kind", "target", "policy", "issued_at", "issuer", "signature", "limitations"],
   "additionalProperties": false,
   "properties": {
     "schema": { "const": "mcpproof/policy-pack/v1" },
     "pack_id": { "type": "string", "minLength": 1 },
-    "version": { "type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$" },
+    "version": { "type": "string", "pattern": "^(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*))?$" },
     "kind": { "enum": ["mcp-policy", "skill-policy"] },
     "target": {
       "type": "object",
@@ -30,6 +30,8 @@
     "issuer": { "type": "string", "minLength": 1 },
     "key_id": { "type": "string", "minLength": 1 },
     "keyid": { "type": "string", "minLength": 1 },
+    "alg": { "enum": ["ed25519", "Ed25519"] },
+    "advisory_note": { "type": "string" },
     "signature": { "type": "string", "pattern": "^[A-Za-z0-9+/]{86}==$" },
     "limitations": {
       "type": "array",

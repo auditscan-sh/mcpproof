@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Policy and inspect contract verified live against AuditScan production `/v1`: `auditscan/signing-keys/v1` key parsing with 32-hex `keyid`/PEM, `json-sorted-utf8-v1` Ed25519 signatures for reports and packs, Bearer-authenticated multipart/JSON `/v1/inspect` with 202 job polling, public digest lookup, exact `/v1/policy-packs/{pack_id}/{version}`, conservative live `skill-policy` validation (no allow by default or per capability), live-powered `inspect` report output preserving signature objects/meta, public production fixtures under `internal/policypack/testdata/live/`, and updated schemas/docs.
 - Hardened runtime: exclusive state-directory lock, canonical request-id matching, fail-closed malformed/batch handling in enforce mode, URL parse fallbacks, approval subject/scope checks, replay prior-approval and receipt/facts validation, transcript/ledger ordering, strict receipt/checkpoint parsing, and `MCPPROOF_APPROVER_CMD`.
 - Streamable HTTP locks: `lock --url/--header`, HTTP support in `verify`/`diff`, HTTP proxy validation (Origin, Content-Type, serialized POST, malformed upstream JSON/SSE rejection).
 - Policy packs and onboarding: `mcpproof/policy-pack/v1` signed packs, AuditScan `/v1/keys`/`/v1/inspect`/`/v1/policy-packs` client with cache/offline verification, `mcpproof inspect` local skill/MCP preflight, `policy init` conservative starter policy, multipart archive upload.

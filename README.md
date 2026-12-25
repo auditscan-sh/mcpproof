@@ -193,6 +193,14 @@ mcpproof inspect --json path/to/skill-or-mcp
 
 It reports capabilities and file:line evidence (`env_read`, credential access, shell exec, network egress, writes, hidden instructions, etc.), a risk band, and limitations. It never claims malicious or safe. `--policy-out FILE` writes a conservative starter skill policy.
 
+AuditScan's production inspection API can perform the same static check remotely and return a signed report. Set `AUDITSCAN_INSPECT_URL` and `AUDITSCAN_INSPECT_KEY` (or pass `--auditscan-url` and `--api-key`), then run:
+
+```bash
+mcpproof inspect --json --out report.json path/to/skill-or-mcp
+```
+
+The client uploads a deterministic zip to `POST /v1/inspect`, polls asynchronous jobs when the service returns 202, and verifies the report signature using keys fetched from `GET /v1/keys` (or `--public-key`). The API key is sent only to the inspection endpoints and is never printed or committed. If the remote call fails or the key is missing, it falls back to the local preflight report with an `auditscan_unavailable` limitation.
+
 For a locked MCP server:
 
 ```bash
@@ -206,10 +214,12 @@ Signed policy packs can be verified and fetched from AuditScan:
 ```bash
 mcpproof policy pack verify --pack pack.json --public-key auditscan.pub
 mcpproof policy pack pull --kind mcp-policy --digest sha256:<identity> \
-  --auditscan-url https://app.auditscan.sh --public-key auditscan.pub
+  --auditscan-url https://app.auditscan.sh/v1 --public-key auditscan.pub
+mcpproof policy pack pull --pack-id <pack-id> --version 1 \
+  --auditscan-url https://app.auditscan.sh/v1 --public-key auditscan.pub
 ```
 
-Packs must carry a valid signature, match the target digest, be unexpired, and never allow by default. Local policy overrides packs and offline fallback still verifies cached packs.
+Packs must carry a valid Ed25519 signature under the production `json-sorted-utf8-v1` canonicalization (or legacy DSSE), match the target digest and kind, be unexpired, and never allow by default or per capability. The exact-pack form fetches `GET /v1/policy-packs/{pack_id}/{version}` with no cache fallback; target-based pulls cache verified packs. Local policy overrides packs and offline fallback still verifies cached packs.
 
 ## OpenCode guard plugin
 
@@ -322,7 +332,7 @@ CI also runs formatting checks, CodeQL, the evaluation corpus and a short fuzz s
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guidelines |
 | [SECURITY.md](SECURITY.md) | Vulnerability reporting |
 | [OpenCode guard plugin](integrations/opencode-plugin/README.md) | Secret redaction, shell env stripping, and tool hooks |
-| [Policy pack and AuditScan API](docs/AUDITSCAN_API.md) | Exact wire contract, signing, multipart inspect upload, pack/report schemas |
+| [Policy pack and AuditScan API](docs/AUDITSCAN_API.md) | Live wire contract, signing, authenticated inspect archives and jobs, exact packs, fixtures |
 
 ## Contributing
 

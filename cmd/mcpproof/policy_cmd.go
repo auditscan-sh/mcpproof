@@ -119,12 +119,14 @@ func runPolicyPack(args []string, stdout, stderr io.Writer) int {
 const defaultPackCacheDir = ".mcpproof/cache"
 
 func runPolicyPackPull(args []string, stdout, stderr io.Writer) int {
-	var kind, digest, auditURL, outPath, publicKey string
+	var kind, digest, packID, version, auditURL, outPath, publicKey string
 	cacheDir := defaultPackCacheDir
 	var force bool
 	defs := map[string]flagDef{
 		"--kind":          stringFlagTo(&kind, checkNonEmpty("--kind")),
 		"--digest":        stringFlagTo(&digest, checkNonEmpty("--digest")),
+		"--pack-id":       stringFlagTo(&packID, checkNonEmpty("--pack-id")),
+		"--version":       stringFlagTo(&version, checkNonEmpty("--version")),
 		"--auditscan-url": stringFlagTo(&auditURL, nil),
 		"--cache-dir":     stringFlagTo(&cacheDir, checkNonEmpty("--cache-dir")),
 		"--public-key":    stringFlagTo(&publicKey, checkNonEmpty("--public-key")),
@@ -139,17 +141,33 @@ func runPolicyPackPull(args []string, stdout, stderr io.Writer) int {
 		writePolicyPackPullUsage(stdout)
 		return exitSuccess
 	}
-	if strings.TrimSpace(kind) == "" {
-		return usageError(stderr, "policy pack pull", errors.New("--kind is required (mcp-policy or skill-policy)"), writePolicyPackPullUsage)
-	}
-	if strings.TrimSpace(digest) == "" {
-		return usageError(stderr, "policy pack pull", errors.New("--digest is required (sha256:...)"), writePolicyPackPullUsage)
-	}
-	if !policypack.ValidTargetKind(kind) {
-		return usageError(stderr, "policy pack pull", fmt.Errorf("invalid --kind %q: want mcp-policy or skill-policy", kind), writePolicyPackPullUsage)
-	}
-	if err := policypack.ValidateDigest(digest); err != nil {
-		return usageError(stderr, "policy pack pull", fmt.Errorf("invalid --digest %q: want sha256:<64 hex>", digest), writePolicyPackPullUsage)
+	exact := strings.TrimSpace(packID) != "" || strings.TrimSpace(version) != ""
+	if exact {
+		if strings.TrimSpace(packID) == "" {
+			return usageError(stderr, "policy pack pull", errors.New("--pack-id is required with --version"), writePolicyPackPullUsage)
+		}
+		if strings.TrimSpace(version) == "" {
+			return usageError(stderr, "policy pack pull", errors.New("--version is required with --pack-id"), writePolicyPackPullUsage)
+		}
+		if strings.TrimSpace(kind) != "" || strings.TrimSpace(digest) != "" {
+			return usageError(stderr, "policy pack pull", errors.New("use either --pack-id/--version or --kind/--digest, not both"), writePolicyPackPullUsage)
+		}
+		if _, err := policypack.ParseVersion(version); err != nil {
+			return usageError(stderr, "policy pack pull", fmt.Errorf("invalid --version %q", version), writePolicyPackPullUsage)
+		}
+	} else {
+		if strings.TrimSpace(kind) == "" {
+			return usageError(stderr, "policy pack pull", errors.New("--kind is required with --digest (or use --pack-id and --version)"), writePolicyPackPullUsage)
+		}
+		if strings.TrimSpace(digest) == "" {
+			return usageError(stderr, "policy pack pull", errors.New("--digest is required with --kind (or use --pack-id and --version)"), writePolicyPackPullUsage)
+		}
+		if !policypack.ValidTargetKind(kind) {
+			return usageError(stderr, "policy pack pull", fmt.Errorf("invalid --kind %q: want mcp-policy or skill-policy", kind), writePolicyPackPullUsage)
+		}
+		if err := policypack.ValidateDigest(digest); err != nil {
+			return usageError(stderr, "policy pack pull", fmt.Errorf("invalid --digest %q: want sha256:<64 hex>", digest), writePolicyPackPullUsage)
+		}
 	}
 	var keys *policypack.TrustedKeySet
 	if publicKey != "" {
@@ -169,7 +187,12 @@ func runPolicyPackPull(args []string, stdout, stderr io.Writer) int {
 		return exitFailure
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	pack, err := client.FetchPolicyPack(ctx, kind, digest)
+	var pack *policypack.Pack
+	if exact {
+		pack, err = client.FetchPolicyPackExact(ctx, strings.TrimSpace(packID), strings.TrimSpace(version))
+	} else {
+		pack, err = client.FetchPolicyPack(ctx, kind, digest)
+	}
 	cancel()
 	if err != nil {
 		fmt.Fprintf(stderr, "mcpproof: policy pack pull: %v\n", err)
@@ -256,8 +279,8 @@ func runPolicyPackVerify(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "mcpproof: policy pack verify: %v\n", err)
 		return exitFailure
 	}
-	fmt.Fprintf(stdout, "valid policy pack: id=%s version=%s kind=%s target=%s key_id=%s expires_at=%s\n",
-		pack.PackID, pack.Version, pack.Kind, pack.Target.IdentityDigest, pack.KeyID, expiresLabel(pack.ExpiresAt))
+	fmt.Fprintf(stdout, "valid policy pack: id=%s version=%s kind=%s target=%s keyid=%s expires_at=%s\n",
+		pack.PackID, pack.Version, pack.Kind, pack.Target.IdentityDigest, pack.EffectiveKeyID(), expiresLabel(pack.ExpiresAt))
 	return exitSuccess
 }
 
@@ -357,16 +380,23 @@ Run "mcpproof policy pack <subcommand> --help" for details.
 
 func writePolicyPackPullUsage(w io.Writer) {
 	fmt.Fprintf(w, `usage: mcpproof policy pack pull --kind KIND --digest SHA256 [flags]
+       mcpproof policy pack pull --pack-id ID --version VERSION [flags]
 
-Fetch a signed policy pack from GET /v1/policy-packs/by-target/{kind}/{digest},
-verify its Ed25519 signature with pinned keys (--public-key) or keys published
-at GET /v1/keys, and cache it locally. If the network fails, an unexpired,
-verified cached pack is used.
+Fetch a signed policy pack and verify its Ed25519 signature with pinned keys
+(--public-key) or keys published at GET /v1/keys. With --kind and --digest it
+fetches GET /v1/policy-packs/by-target/{kind}/{digest} and caches the pack; if
+the network fails, an unexpired verified cached pack is used. With --pack-id
+and --version it fetches the exact immutable active pack from
+GET /v1/policy-packs/{pack_id}/{version} (404 when missing or revoked; no
+cache fallback).
 
 Flags:
-  --kind KIND          Target kind: mcp-policy or skill-policy (required)
-  --digest SHA256      Target identity digest "sha256:<64 hex>" (required)
-  --auditscan-url URL  AuditScan API base URL (default: MCPPROOF_AUDITSCAN_URL)
+  --kind KIND          Target kind: mcp-policy or skill-policy
+  --digest SHA256      Target identity digest "sha256:<64 hex>"
+  --pack-id ID         Exact pack id (use with --version instead of --kind/--digest)
+  --version VERSION    Exact pack version, e.g. 1
+  --auditscan-url URL  AuditScan API base URL (default: MCPPROOF_AUDITSCAN_URL,
+                       then AUDITSCAN_INSPECT_URL)
   --cache-dir DIR      Cache directory (default %q)
   --public-key PATH    Trusted Ed25519 public key file (PEM, base64, or hex)
   --out FILE           Write pack JSON to FILE (default: stdout)

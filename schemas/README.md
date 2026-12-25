@@ -12,9 +12,9 @@ Draft v1 JSON Schema (draft 2020-12) contracts for MCPProof artifacts and local 
 | `mcpproof/receipt/v1` | `receipt-v1.schema.json` | Signed decision record: redacted event hash, decision, matched rules, input digests, label summary, value refs, egress extractions, limitations, signatures. |
 | `mcpproof/ledger/v1` | `ledger-v1.schema.json` | Ledger segment and checkpoint bundle for offline verification: RFC 9162-shape signed tree head, entries, optional pinned checkpoint. |
 | `mcpproof/checkpoint/v1` | `checkpoint-v1.schema.json` | Signed Merkle tree head emitted by `checkpoint pin` and checked by `verify-ledger --pinned-checkpoint`. |
-| `mcpproof/policy-pack/v1` | `policy-pack-v1.schema.json` | Signed, target-bound conservative policy pack for MCP or skill targets. |
-| `mcpproof/skill-policy/v1` | `skill-policy-v1.schema.json` | Capability-based deny/require_approval/allow policy for skills. |
-| `auditscan/skill-report/v1` | `skill-report-v1.schema.json` | Static capability/risk report with file:line evidence; no malicious/safe verdict. |
+| `mcpproof/policy-pack/v1` | `policy-pack-v1.schema.json` | Signed, target-bound conservative policy pack for MCP or skill targets (production `keyid`/`alg`/integer version or legacy aliases). |
+| `mcpproof/skill-policy/v1` | `skill-policy-v1.schema.json` | Capability-based deny/require_approval policy for skills; production and legacy shapes, never allow. |
+| `auditscan/skill-report/v1` | `skill-report-v1.schema.json` | Static capability/risk report with file:line evidence, production meta/rules_version and signature object; no malicious/safe verdict. |
 | `mcpproof-analyzer/v1` | `analyzer-v1.schema.json` | Analyzer input and output contract; evidence is advisory or review-only. |
 
 ## Stability

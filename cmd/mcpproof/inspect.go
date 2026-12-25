@@ -21,6 +21,7 @@ type inspectOptions struct {
 	asJSON    bool
 	outPath   string
 	auditURL  string
+	apiKey    string
 	cacheDir  string
 	publicKey string
 	policyOut string
@@ -38,6 +39,7 @@ func runInspect(args []string, stdout, stderr io.Writer) int {
 		"--json":          boolFlagTo(&opts.asJSON),
 		"--out":           stringFlagTo(&opts.outPath, checkNonEmpty("--out")),
 		"--auditscan-url": stringFlagTo(&opts.auditURL, checkNonEmpty("--auditscan-url")),
+		"--api-key":       stringFlagTo(&opts.apiKey, checkNonEmpty("--api-key")),
 		"--cache-dir":     stringFlagTo(&opts.cacheDir, checkNonEmpty("--cache-dir")),
 		"--public-key":    stringFlagTo(&opts.publicKey, checkNonEmpty("--public-key")),
 		"--policy-out":    stringFlagTo(&opts.policyOut, checkNonEmpty("--policy-out")),
@@ -82,6 +84,9 @@ func runInspect(args []string, stdout, stderr io.Writer) int {
 	if remoteURL == "" {
 		remoteURL = strings.TrimSpace(os.Getenv(policypack.EnvAuditScanURL))
 	}
+	if remoteURL == "" {
+		remoteURL = strings.TrimSpace(os.Getenv(policypack.EnvInspectURL))
+	}
 	if remoteURL != "" {
 		copts := []policypack.Option{policypack.WithNow(now)}
 		if keys != nil {
@@ -89,6 +94,9 @@ func runInspect(args []string, stdout, stderr io.Writer) int {
 		}
 		if opts.cacheDir != "" {
 			copts = append(copts, policypack.WithCacheDir(opts.cacheDir))
+		}
+		if strings.TrimSpace(opts.apiKey) != "" {
+			copts = append(copts, policypack.WithAPIKey(opts.apiKey))
 		}
 		client, cerr := policypack.NewClient(remoteURL, copts...)
 		if cerr != nil {
@@ -103,7 +111,7 @@ func runInspect(args []string, stdout, stderr io.Writer) int {
 				report.Limitations = append(report.Limitations, "auditscan_unavailable")
 				fmt.Fprintf(stderr, "mcpproof: inspect: cannot archive directory (%v); using local report\n", aerr)
 			} else {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), policypack.MaxInspectJobWait+15*time.Second)
 				remote, ierr := client.InspectArchive(ctx, policypack.InspectArchiveInfo{
 					Kind: kind, Name: filepath.Base(abs),
 					Filename: filepath.Base(abs) + "-artifact.zip", Archive: archive,
@@ -211,16 +219,22 @@ observed capabilities, findings with file:line:column evidence, a coarse risk
 band, and limitations. It is an unsigned local report and never a binary
 malicious/safe verdict.
 
-If --auditscan-url (or MCPPROOF_AUDITSCAN_URL) is set, a deterministic zip of
-the local directory is uploaded to POST /v1/inspect (multipart fields schema,
-kind, name and file part archive). A remote failure falls back to the local
-report with an "auditscan_unavailable" limitation and still exits 0. An
-invalid target directory exits 1.
+If --auditscan-url (or MCPPROOF_AUDITSCAN_URL / AUDITSCAN_INSPECT_URL) is set,
+a deterministic zip of the local directory is uploaded to POST /v1/inspect
+(multipart fields schema, kind, name and file part archive). Production
+inspection requires a Bearer API key via --api-key or AUDITSCAN_INSPECT_KEY;
+the key is sent only to /v1/inspect and job status requests. Signed reports
+are verified against --public-key or keys fetched from GET /v1/keys, and
+asynchronous 202 jobs are polled to completion. A remote failure falls back
+to the local report with an "auditscan_unavailable" limitation and exits 0.
+An invalid target directory exits 1.
 
 Flags:
   --json               Print the report as JSON
   --out PATH           Also write the JSON report to PATH
-  --auditscan-url URL  AuditScan API base URL (default: MCPPROOF_AUDITSCAN_URL)
+  --auditscan-url URL  AuditScan API base URL (default: MCPPROOF_AUDITSCAN_URL
+                       or AUDITSCAN_INSPECT_URL)
+  --api-key KEY        AuditScan inspection API key (default: AUDITSCAN_INSPECT_KEY)
   --cache-dir DIR      Cache directory for the AuditScan client
   --public-key PATH    Trusted Ed25519 public key file (PEM, base64, or hex)
   --policy-out PATH    Write a conservative skill policy suggestion (JSON)

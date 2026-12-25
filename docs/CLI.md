@@ -241,33 +241,34 @@ Runs an optional analyzer and writes `mcpproof-analyzer/v1` JSON (`--json`, `--o
 mcpproof eval [--out RESULTS.md] [--raw-dir DIR] [--json]
 ```
 
-Runs the embedded 23-case corpus (`eval/corpus/v1.json`) through fresh in-process gates, verifies receipts and reports pass rates plus in-process decision latency. `--out` writes `RESULTS.md`; `--raw-dir` writes deterministic per-case JSON. Thresholds are in `PREREG.md` and measured values, including misses, in `RESULTS.md`. Exit `0` only when every case passes with no raw-value leaks.
+Runs the embedded 23-case corpus (`eval/corpus/v2.json`; v1 archived) through fresh in-process gates, verifies receipts and reports pass rates plus in-process decision latency. `--out` writes `RESULTS.md`; `--raw-dir` writes deterministic per-case JSON. Thresholds are in `PREREG.md` and measured values, including misses, in `RESULTS.md`. Exit `0` only when every case passes with no raw-value leaks.
 
 ## inspect
 
 ```text
-mcpproof inspect [--json] [--out PATH] [--auditscan-url URL] [--cache-dir DIR]
-                 [--public-key PATH] [--policy-out PATH] [--kind skill|mcp-server]
-                 <skill-or-mcp-dir>
+mcpproof inspect [--json] [--out PATH] [--auditscan-url URL] [--api-key KEY]
+                 [--cache-dir DIR] [--public-key PATH] [--policy-out PATH]
+                 [--kind skill|mcp-server] <skill-or-mcp-dir>
 ```
 
 Statically scans a local skill or MCP directory without executing code or contacting the network. Writes an unsigned `auditscan/skill-report/v1` report by default; `--json` prints it, `--out` writes it, `--policy-out` writes a conservative `mcpproof/skill-policy/v1` suggestion. The report lists capabilities (`env_read`, `credential_file_access`, `shell_exec`, `network_egress`, `filesystem_write`, `package_install`, `process_spawn`, `hidden_instructions`, `obfuscated_content`, `other`), file:line:column evidence, a coarse `low|medium|high|unknown` risk band, and limitations. It never prints a malicious/safe verdict.
 
-With `--auditscan-url` (or `MCPPROOF_AUDITSCAN_URL`), a deterministic zip of the directory is uploaded to AuditScan `POST /v1/inspect` as multipart fields `schema`, `kind`, `name`, and file part `archive`. Signed reports are verified against `--public-key` or keys fetched from `GET /v1/keys`. Transport/5xx failures fall back to the local report with an `auditscan_unavailable` limitation and exit `0`; an invalid directory exits `1`.
+With `--auditscan-url` (or `MCPPROOF_AUDITSCAN_URL` / `AUDITSCAN_INSPECT_URL`), a deterministic zip of the directory is uploaded to AuditScan `POST /v1/inspect` as multipart fields `schema`, `kind`, `name`, and file part `archive`. Production inspection requires a Bearer key via `--api-key` or `AUDITSCAN_INSPECT_KEY`; the key is sent only to `/v1/inspect` and `/v1/inspect/jobs/...` (never to public key/digest/pack endpoints) and is never printed. Signed production reports are verified against `--public-key` or keys fetched from `GET /v1/keys`, and asynchronous 202 job responses are polled to completion. `--out` preserves the production signature object, `meta`, and `rules_version`. Remote failures (including a missing/expired key returning 401) fall back to the local report with an `auditscan_unavailable` limitation and exit `0`; an invalid directory exits `1`.
 
 ## policy
 
 ```text
 mcpproof policy init --lock PATH --server ID [--registry-id local] [--out PATH]
 mcpproof policy pack pull --kind mcp-policy|skill-policy --digest sha256:... [flags]
+mcpproof policy pack pull --pack-id ID --version VERSION [flags]
 mcpproof policy pack verify --pack PATH --public-key PATH
 mcpproof policy pack list --dir PATH --public-key PATH
 ```
 
 - `policy init` reads a verified lock entry and writes a conservative starter policy: read-like tools are allowed, write/exec/net/delete and unknown tools require approval or are denied via CEL rules, defaults deny, egress empty. `--force` is required to overwrite.
-- `policy pack pull` fetches `GET /v1/policy-packs/by-target/{kind}/{digest}` from AuditScan, verifies the Ed25519 DSSE signature, target digest/kind, expiry and conservative-policy rules, and caches it (default `.mcpproof/cache`). Pinned keys (`--public-key`) are tried before `GET /v1/keys`; offline fallback uses cached verified packs only on transport/5xx failures and still rejects expired/mismatched/tampered packs.
+- `policy pack pull` fetches `GET /v1/policy-packs/by-target/{kind}/{digest}` from AuditScan (newest active), or with `--pack-id ID --version 1` fetches the exact immutable active pack from `GET /v1/policy-packs/{pack_id}/{version}` (404 when missing/expired/revoked; no cache fallback). It verifies the Ed25519 signature under the production `json-sorted-utf8-v1` canonicalization (or legacy DSSE), target digest/kind, expiry and conservative-policy rules, and caches target-based pulls (default `.mcpproof/cache`). Pinned keys (`--public-key`) are tried before `GET /v1/keys`; offline fallback uses cached verified packs only on transport/5xx failures and still rejects expired/mismatched/tampered packs.
 - `policy pack verify` verifies a local `mcpproof/policy-pack/v1` JSON file. `policy pack list` lists verified packs in a directory.
-- Pack schemas: `mcpproof/policy-pack/v1`, `mcpproof/skill-policy/v1`, `mcpproof/policy/v1`. Downloaded packs never auto-allow: `defaults.decision: allow` is rejected, local overrides win, and expired/revoked packs are not served as active. See `internal/policypack/README.md` for exact JSON fields and wire contract.
+- Pack schemas: `mcpproof/policy-pack/v1`, `mcpproof/skill-policy/v1`, `mcpproof/policy/v1`. Downloaded packs never auto-allow: `defaults.decision: allow`, per-capability `allow`, non-empty egress allowlists, and unknown verdicts are rejected; local overrides win, and expired/revoked packs are not served as active. See `docs/AUDITSCAN_API.md` and `internal/policypack/README.md` for exact wire fields, live production fixtures, and compatibility aliases.
 
 ## version and help
 

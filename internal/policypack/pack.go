@@ -72,7 +72,9 @@ var (
 	ErrPolicyNotConservative = errors.New("policypack: policy is not conservative")
 
 	digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	versionRE     = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	// Production AuditScan packs use plain positive integer versions such as
+	// "1"; legacy MCPProof packs use MAJOR.MINOR.PATCH. Both are accepted.
+	versionRE = regexp.MustCompile(`^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))?$`)
 )
 
 // Target binds a pack to the artifact it may govern. Kind uses the same enum
@@ -93,19 +95,28 @@ type Target struct {
 // Version is a strict MAJOR.MINOR.PATCH string. See the package comment and
 // README.md for the signing format and conservative policy rules.
 type Pack struct {
-	Schema      string          `json:"schema"`
-	PackID      string          `json:"pack_id"`
-	Version     string          `json:"version"`
-	Kind        string          `json:"kind"`
-	Target      Target          `json:"target"`
-	Policy      json.RawMessage `json:"policy"`
-	IssuedAt    string          `json:"issued_at"`
-	ExpiresAt   string          `json:"expires_at,omitempty"`
-	Issuer      string          `json:"issuer"`
-	KeyID       string          `json:"key_id,omitempty"`
-	KeyIDLegacy string          `json:"keyid,omitempty"`
-	Signature   string          `json:"signature"`
-	Limitations []string        `json:"limitations"`
+	Schema       string          `json:"schema"`
+	PackID       string          `json:"pack_id"`
+	Version      string          `json:"version"`
+	Kind         string          `json:"kind"`
+	Target       Target          `json:"target"`
+	Policy       json.RawMessage `json:"policy"`
+	IssuedAt     string          `json:"issued_at"`
+	ExpiresAt    string          `json:"expires_at,omitempty"`
+	Issuer       string          `json:"issuer"`
+	KeyID        string          `json:"key_id,omitempty"`
+	KeyIDLegacy  string          `json:"keyid,omitempty"`
+	Alg          string          `json:"alg,omitempty"`
+	AdvisoryNote string          `json:"advisory_note,omitempty"`
+	Signature    string          `json:"signature"`
+	Limitations  []string        `json:"limitations"`
+}
+
+// liveSigned reports whether p uses the production AuditScan pack format
+// (alg present, Ed25519 over json-sorted-utf8-v1 canonical JSON) rather than
+// the legacy DSSE form.
+func (p *Pack) liveSigned() bool {
+	return p != nil && strings.TrimSpace(p.Alg) != ""
 }
 
 // EffectiveKeyID returns the signing key id using either the canonical
@@ -120,24 +131,51 @@ func (p *Pack) EffectiveKeyID() string {
 	return p.KeyIDLegacy
 }
 
-// SkillPolicyDefaults controls capabilities not listed in the map.
+// SkillPolicyDefaults controls capabilities not listed in the map (legacy
+// skill-policy shape). Production AuditScan packs use default_decision.
 type SkillPolicyDefaults struct {
 	Decision string `json:"decision"`
 }
 
-// SkillPolicyRule is the decision for one capability identifier.
+// SkillPolicyApprovals is the approvals block of a production skill policy.
+type SkillPolicyApprovals struct {
+	Scope              string `json:"scope,omitempty"`
+	DefaultTTLSeconds  *int   `json:"default_ttl_seconds,omitempty"`
+	RequireLocalMethod string `json:"require_local_method,omitempty"`
+}
+
+// SkillPolicyEgress is the egress block of a production skill policy.
+type SkillPolicyEgress struct {
+	AllowedHosts       []string `json:"allowed_hosts"`
+	DenyLinkPreviews   bool     `json:"deny_link_previews"`
+	DenyPrivateRanges  bool     `json:"deny_private_ranges"`
+	DenyShellRedirects bool     `json:"deny_shell_redirects"`
+}
+
+// SkillPolicyRule is the decision for one capability identifier. Observed,
+// RequiresApproval and Severity are production AuditScan advisory metadata.
 type SkillPolicyRule struct {
-	Decision string `json:"decision"`
-	Reason   string `json:"reason,omitempty"`
+	Decision         string `json:"decision"`
+	Reason           string `json:"reason,omitempty"`
+	Observed         *bool  `json:"observed,omitempty"`
+	RequiresApproval *bool  `json:"requires_approval,omitempty"`
+	Severity         string `json:"severity,omitempty"`
 }
 
 // SkillPolicy is the document carried by a skill-policy pack. It is a pure
-// capability map: every decision is deny, require_approval, or allow for a
-// named capability. It deliberately has no binary "malicious"/"safe" verdict.
+// capability map: decisions are deny or require_approval (never allow in a
+// pack). It deliberately has no binary "malicious"/"safe" verdict.
+// DefaultDecision, Approvals, Egress, Name and PolicyVersion are production
+// AuditScan fields; Defaults is the legacy default-decision block.
 type SkillPolicy struct {
-	Schema       string                     `json:"schema"`
-	Defaults     SkillPolicyDefaults        `json:"defaults"`
-	Capabilities map[string]SkillPolicyRule `json:"capabilities"`
+	Schema          string                     `json:"schema"`
+	Defaults        SkillPolicyDefaults        `json:"defaults"`
+	DefaultDecision string                     `json:"default_decision,omitempty"`
+	Approvals       *SkillPolicyApprovals      `json:"approvals,omitempty"`
+	Egress          *SkillPolicyEgress         `json:"egress,omitempty"`
+	Capabilities    map[string]SkillPolicyRule `json:"capabilities"`
+	Name            string                     `json:"name,omitempty"`
+	PolicyVersion   int                        `json:"policy_version,omitempty"`
 }
 
 // ValidTargetKind reports whether kind is a supported pack/target kind.
@@ -153,15 +191,16 @@ func ValidateDigest(digest string) error {
 	return nil
 }
 
-// ParseVersion parses a strict MAJOR.MINOR.PATCH version.
+// ParseVersion parses a production plain integer version ("1") or a strict
+// legacy MAJOR.MINOR.PATCH version into comparable numeric components.
 func ParseVersion(v string) ([3]int, error) {
 	var out [3]int
-	m := versionRE.FindStringSubmatch(v)
-	if m == nil {
-		return out, fmt.Errorf("policypack: version must be MAJOR.MINOR.PATCH, got %q", v)
+	if !versionRE.MatchString(v) {
+		return out, fmt.Errorf("policypack: version must be MAJOR.MINOR.PATCH or a non-negative integer, got %q", v)
 	}
-	for i := 0; i < 3; i++ {
-		n, err := strconv.Atoi(m[i+1])
+	parts := strings.Split(v, ".")
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
 		if err != nil {
 			return out, fmt.Errorf("policypack: version component out of range: %q", v)
 		}
@@ -170,7 +209,8 @@ func ParseVersion(v string) ([3]int, error) {
 	return out, nil
 }
 
-// CompareVersions compares two MAJOR.MINOR.PATCH versions.
+// CompareVersions compares two versions parsed by ParseVersion. A plain
+// integer N is compared like N.0.0.
 func CompareVersions(a, b string) (int, error) {
 	av, err := ParseVersion(a)
 	if err != nil {
@@ -288,6 +328,9 @@ func (p *Pack) ValidateAt(now time.Time) error {
 	if _, err := ParseVersion(p.Version); err != nil {
 		return err
 	}
+	if p.Alg != "" && !strings.EqualFold(p.Alg, "ed25519") {
+		return fmt.Errorf("policypack: alg %q is not supported", p.Alg)
+	}
 	if !ValidTargetKind(p.Kind) {
 		return fmt.Errorf("policypack: kind must be %q or %q, got %q", KindMCPPolicy, KindSkillPolicy, p.Kind)
 	}
@@ -397,13 +440,24 @@ func ValidateConservativePolicy(p *Pack) error {
 		if pol.Defaults.Decision == "allow" {
 			return fmt.Errorf("%w: defaults.decision must not be \"allow\"", ErrPolicyNotConservative)
 		}
+		if len(pol.Egress.AllowHosts) != 0 {
+			return fmt.Errorf("%w: egress.allow_hosts must be empty in a pack", ErrPolicyNotConservative)
+		}
+		for _, rule := range pol.Rules {
+			if rule.Decision == "allow" {
+				return fmt.Errorf("%w: rule %q must not allow", ErrPolicyNotConservative, rule.ID)
+			}
+		}
 		return nil
 	case KindSkillPolicy:
 		sp, err := DecodeSkillPolicy(p.Policy)
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrPolicyNotConservative, err)
 		}
-		return ValidateSkillPolicy(sp)
+		if err := ValidateSkillPolicy(sp); err != nil {
+			return fmt.Errorf("%w: %v", ErrPolicyNotConservative, err)
+		}
+		return nil
 	default:
 		return fmt.Errorf("policypack: invalid kind %q", p.Kind)
 	}
@@ -438,7 +492,11 @@ func DecodeSkillPolicy(data []byte) (*SkillPolicy, error) {
 }
 
 // ValidateSkillPolicy checks the skill policy schema, capability enum, and
-// decisions. The default decision may not be "allow".
+// decisions. The default decision may not be "allow" and capability rules
+// may only be "deny" or "require_approval": a downloaded pack never allows by
+// default or per capability. Production defaults come from default_decision
+// (or the legacy defaults.decision); production egress must allow no hosts
+// and keep the deny_* protections enabled.
 func ValidateSkillPolicy(sp *SkillPolicy) error {
 	if sp == nil {
 		return errors.New("policypack: nil skill policy")
@@ -446,10 +504,17 @@ func ValidateSkillPolicy(sp *SkillPolicy) error {
 	if sp.Schema != SkillPolicySchemaV1 {
 		return fmt.Errorf("policypack: skill policy schema must be %q, got %q", SkillPolicySchemaV1, sp.Schema)
 	}
-	switch sp.Defaults.Decision {
+	defaultDecision := sp.Defaults.Decision
+	if sp.DefaultDecision != "" {
+		if defaultDecision != "" && defaultDecision != sp.DefaultDecision {
+			return fmt.Errorf("policypack: skill policy defaults.decision %q disagrees with default_decision %q", defaultDecision, sp.DefaultDecision)
+		}
+		defaultDecision = sp.DefaultDecision
+	}
+	switch defaultDecision {
 	case "deny", "require_approval":
 	default:
-		return fmt.Errorf("policypack: skill policy defaults.decision must be deny or require_approval, got %q", sp.Defaults.Decision)
+		return fmt.Errorf("policypack: skill policy default decision must be deny or require_approval, got %q", defaultDecision)
 	}
 	if sp.Capabilities == nil {
 		return errors.New("policypack: skill policy capabilities must be an object")
@@ -459,9 +524,20 @@ func ValidateSkillPolicy(sp *SkillPolicy) error {
 			return fmt.Errorf("policypack: skill policy capability %q is not a known capability", id)
 		}
 		switch rule.Decision {
-		case "deny", "require_approval", "allow":
+		case "deny", "require_approval":
 		default:
-			return fmt.Errorf("policypack: skill policy capability %q decision invalid: %q", id, rule.Decision)
+			return fmt.Errorf("policypack: skill policy capability %q decision %q is not conservative (want deny or require_approval)", id, rule.Decision)
+		}
+		if rule.Severity != "" && !ValidSeverity(rule.Severity) {
+			return fmt.Errorf("policypack: skill policy capability %q severity invalid: %q", id, rule.Severity)
+		}
+	}
+	if sp.Egress != nil {
+		if len(sp.Egress.AllowedHosts) != 0 {
+			return errors.New("policypack: skill policy egress.allowed_hosts must be empty in a pack")
+		}
+		if !sp.Egress.DenyLinkPreviews || !sp.Egress.DenyPrivateRanges || !sp.Egress.DenyShellRedirects {
+			return errors.New("policypack: skill policy egress deny_* protections must stay enabled")
 		}
 	}
 	return nil
@@ -486,8 +562,22 @@ func (p *Pack) CanonicalPayload() ([]byte, error) {
 	return jcs.Canonicalize(m)
 }
 
-// PackSigningInput returns the exact bytes signed for a pack.
+// SortedUTF8Payload returns the production AuditScan json-sorted-utf8-v1
+// canonical JSON of the pack with the top-level signature member removed.
+func (p *Pack) SortedUTF8Payload() ([]byte, error) {
+	if p == nil {
+		return nil, errors.New("policypack: nil pack")
+	}
+	return canonicalJSONSortedUTF8NoSignature(p)
+}
+
+// PackSigningInput returns the exact bytes signed for a pack: plain
+// json-sorted-utf8-v1 canonical JSON for production AuditScan packs (alg
+// present), or legacy DSSEPAE(PackPayloadType, RFC 8785 canonical payload).
 func (p *Pack) PackSigningInput() ([]byte, error) {
+	if p.liveSigned() {
+		return p.SortedUTF8Payload()
+	}
 	payload, err := p.CanonicalPayload()
 	if err != nil {
 		return nil, err
@@ -516,6 +606,9 @@ func SignPack(p *Pack, priv ed25519.PrivateKey) error {
 		return errors.New("policypack: cannot derive public key")
 	}
 	keyID := evidence.KeyID(pub)
+	if p.liveSigned() {
+		keyID = AuditScanKeyID(pub)
+	}
 	return signPackWithKeyID(p, keyID, priv)
 }
 
@@ -533,7 +626,10 @@ func SignPackWithSigner(p *Pack, s *evidence.Signer) error {
 		return errors.New("policypack: cannot derive public key")
 	}
 	keyID := evidence.KeyID(pub)
-	if s.KeyID != "" && s.KeyID != keyID {
+	if p.liveSigned() {
+		keyID = AuditScanKeyID(pub)
+	}
+	if s.KeyID != "" && s.KeyID != keyID && s.KeyID != evidence.KeyID(pub) && s.KeyID != AuditScanKeyID(pub) {
 		return fmt.Errorf("policypack: signer key_id %q does not match public key %q", s.KeyID, keyID)
 	}
 	return signPackWithKeyID(p, keyID, s.Private)
@@ -543,8 +639,13 @@ func signPackWithKeyID(p *Pack, keyID string, priv ed25519.PrivateKey) error {
 	if p == nil {
 		return errors.New("policypack: nil pack")
 	}
-	p.KeyID = keyID
-	p.KeyIDLegacy = ""
+	if p.liveSigned() {
+		p.KeyIDLegacy = keyID
+		p.KeyID = ""
+	} else {
+		p.KeyID = keyID
+		p.KeyIDLegacy = ""
+	}
 	p.Signature = base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
 	if err := p.ValidateAt(time.Time{}); err != nil {
 		return err
@@ -569,10 +670,12 @@ func (p *Pack) VerifySignature(pub ed25519.PublicKey) error {
 	if len(pub) != ed25519.PublicKeySize {
 		return errors.New("policypack: invalid Ed25519 public key")
 	}
-	wantKeyID := evidence.KeyID(pub)
+	if p.liveSigned() && !strings.EqualFold(p.Alg, "ed25519") {
+		return fmt.Errorf("%w: unsupported alg %q", ErrSignature, p.Alg)
+	}
 	effectiveKeyID := p.EffectiveKeyID()
-	if effectiveKeyID != wantKeyID {
-		return fmt.Errorf("%w: key_id %q does not match public key %q", ErrSignature, effectiveKeyID, wantKeyID)
+	if effectiveKeyID != AuditScanKeyID(pub) && effectiveKeyID != evidence.KeyID(pub) {
+		return fmt.Errorf("%w: key_id %q does not match public key", ErrSignature, effectiveKeyID)
 	}
 	rawSig, err := base64.StdEncoding.DecodeString(p.Signature)
 	if err != nil {

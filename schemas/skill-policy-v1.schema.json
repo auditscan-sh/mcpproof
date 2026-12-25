@@ -2,10 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "mcpproof/skill-policy/v1",
   "title": "MCPProof skill capability policy v1",
-  "description": "Conservative capability policy carried in a skill-policy pack. Decisions are deny, require_approval, or allow; there is no binary malicious/safe verdict.",
+  "description": "Conservative capability policy carried in a skill-policy pack. Decisions are deny or require_approval only; a downloaded pack never allows by default or per capability, and there is no binary malicious/safe verdict. Production AuditScan packs use default_decision, approvals, egress, name, policy_version, and per-rule observed/requires_approval/severity; legacy policies use defaults.decision.",
   "type": "object",
-  "required": ["schema", "defaults", "capabilities"],
+  "required": ["schema", "capabilities"],
   "additionalProperties": false,
+  "anyOf": [
+    { "required": ["defaults"] },
+    { "required": ["default_decision"] }
+  ],
   "properties": {
     "schema": { "const": "mcpproof/skill-policy/v1" },
     "defaults": {
@@ -16,15 +20,54 @@
         "decision": { "enum": ["deny", "require_approval"] }
       }
     },
+    "default_decision": { "enum": ["deny", "require_approval"] },
+    "approvals": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": { "type": "string", "minLength": 1 },
+        "default_ttl_seconds": { "type": "integer", "minimum": 0 },
+        "require_local_method": { "type": "string", "minLength": 1 }
+      }
+    },
+    "egress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowed_hosts": { "type": "array", "maxItems": 0 },
+        "deny_link_previews": { "const": true },
+        "deny_private_ranges": { "const": true },
+        "deny_shell_redirects": { "const": true }
+      }
+    },
+    "name": { "type": "string", "minLength": 1 },
+    "policy_version": { "type": "integer", "minimum": 1 },
     "capabilities": {
       "type": "object",
+      "propertyNames": {
+        "enum": [
+          "env_read",
+          "credential_file_access",
+          "shell_exec",
+          "network_egress",
+          "filesystem_write",
+          "package_install",
+          "process_spawn",
+          "hidden_instructions",
+          "obfuscated_content",
+          "other"
+        ]
+      },
       "additionalProperties": {
         "type": "object",
         "required": ["decision"],
         "additionalProperties": false,
         "properties": {
-          "decision": { "enum": ["deny", "require_approval", "allow"] },
-          "reason": { "type": "string" }
+          "decision": { "enum": ["deny", "require_approval"] },
+          "reason": { "type": "string" },
+          "observed": { "type": "boolean" },
+          "requires_approval": { "type": "boolean" },
+          "severity": { "enum": ["low", "medium", "high"] }
         }
       }
     }
