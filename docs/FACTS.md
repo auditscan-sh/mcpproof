@@ -1,6 +1,6 @@
 # Decision facts and labels, v1
 
-Status: draft specification for the subset implemented in the gate. The gate inspects `tools/call` arguments and names, `initialize` and `tools/list` responses, tracks the session trust watermark, matches registered values and records normalized facts. Resource, prompt, sampling and elicitation payloads currently only raise the watermark. The facts schema id is `mcpproof/facts/v1`; there is no standalone JSON Schema file for facts yet.
+Status: draft specification for the subset implemented in the gate. The gate inspects `tools/call` arguments and names, `initialize` and `tools/list` responses, resource and prompt content, sampling and elicitation requests/client responses, tracks the session trust watermark, matches registered values and records normalized facts. Extracted content messages produce signed receipts and are governed by I4, I2 and CEL rules; they are not governed by the tool table or `defaults.decision`. The facts schema id is `mcpproof/facts/v1`; there is no standalone JSON Schema file for facts yet.
 
 ## 1. Scope
 
@@ -89,9 +89,10 @@ Destination extraction from inspected strings:
 
 Decisions match `mcpproof/receipt/v1`: `allow`, `deny`, `redact`, `require_approval`, `approve`, `declassify`.
 
+- Extracted content messages are evaluated with I4 (egress destinations), I2 (registered value plus destination), and any matching CEL rules. The tool table and `defaults.decision` do not govern content operations: with no matching rule they are allowed as `policy.content` so default-deny tool policies do not break resources, prompts, sampling or elicitation. A CEL rule requesting `redact` or `require_approval` on a content message fails closed as `deny` because those actions are not supported for non-tool payloads. Denied client requests and server responses return a JSON-RPC error to the client; denied client responses and server requests return a JSON-RPC error to the server (stdio pipe or upstream HTTP POST). Observe mode records the decision and forwards the frame.
 - `allow`: forward or return the message.
 - `deny`: do not forward; return a JSON-RPC error.
-- `redact`: forward only after literal registered values in outbound `tools/call` name and arguments are replaced with `<vref_...>` placeholders on an otherwise-allowed I2 call. If redaction cannot be applied the call is denied. I1, I4, default/rule deny and I3 requirements still win; a call needing both I3 approval and secret egress fails closed as `deny I2`. The gate does not redact server responses or non-`tools/call` payloads. Observe mode records `redact` and forwards the original frame.
+- `redact`: forward only after literal registered values in outbound `tools/call` name and arguments are replaced with `<vref_...>` placeholders on an otherwise-allowed I2 call. If redaction cannot be applied the call is denied. I1, I4, default/rule deny and I3 requirements still win; a call needing both I3 approval and secret egress fails closed as `deny I2`. The gate does not redact server responses or non-`tools/call` payloads; I2 on an extracted content message always denies.
 - `require_approval`: do not forward until an applicable approval exists. The record carries `approval_ref` when an approval backs the outcome.
 - `approve` / `declassify`: record an approval act or a declassification for a scope and expiry. Both carry `approval_ref`.
 
@@ -111,8 +112,9 @@ Fields of `mcpproof/facts/v1` (JSON):
 
 - `schema`: `mcpproof/facts/v1`.
 - `mode`: `observe` or `enforce`, matching the receipt.
-- `operation`: mediated method, such as `tools/call`, `tools/list` or `initialize`.
+- `operation`: mediated method, such as `tools/call`, `tools/list`, `initialize`, `resources/read`, `prompts/get`, `sampling/createMessage` or `elicitation/create`.
 - `tool_name`: tool name from `params.name` when applicable, else null.
+- For extracted content operations (`resources/read`, `prompts/get`, `sampling/createMessage`, `elicitation/create`), `effect_class` is `unclassified`, `privileged` is false, `trust_inputs` records `arguments` (client-originated field) or `content` (server-originated field) plus `session_watermark`, and `sensitivity_refs`/`egress_extractions` come from the Section 5 fields. Their source paths use `arguments.*`, `params.systemPrompt`, `params.messages[i].content.text`, `params.message`, `contents[i].text`, `messages[i].content.text`, or `result.*`.
 - `drift`: `{status, kinds}`. `status` is `none`, `drift` or `unpinned`; `kinds` uses lock drift names (`server_identity_changed`, `tool_added`, `tool_removed`, `description_changed`, `input_schema_changed`, `output_schema_changed`, `annotations_changed`, `tool_metadata_changed`, `tool_list_invalid`).
 - `effect_class`, `privileged`: from policy.
 - `trust`: joined call trust; `trust_inputs`: `{arguments, session_watermark, content}` as applicable.

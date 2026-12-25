@@ -715,6 +715,49 @@ func VerifyPack(p *Pack, pub ed25519.PublicKey, now time.Time) error {
 	return nil
 }
 
+// MatchesMCPServer checks that p is an mcp-policy pack bound to the locked
+// server name and, when the pack lists tool_names, to exactly the locked tool
+// set (order-insensitive). Pack.target.server_name is required. This binds an
+// explicitly supplied offline pack to the lock entry without claiming to know
+// the pack's external artifact identity digest.
+func (p *Pack) MatchesMCPServer(serverName string, toolNames []string) error {
+	if p == nil {
+		return errors.New("policypack: nil pack")
+	}
+	if p.Kind != KindMCPPolicy {
+		return fmt.Errorf("policypack: pack kind %q is not %q", p.Kind, KindMCPPolicy)
+	}
+	if !targetKindMatches(p.Target.Kind, KindMCPPolicy) {
+		return fmt.Errorf("policypack: target kind %q is not an MCP policy target", p.Target.Kind)
+	}
+	serverName = strings.TrimSpace(serverName)
+	if strings.TrimSpace(p.Target.ServerName) == "" {
+		return errors.New("policypack: mcp-policy target requires server_name")
+	}
+	if serverName != "" && p.Target.ServerName != serverName {
+		return fmt.Errorf("policypack: pack server_name %q does not match locked server %q", p.Target.ServerName, serverName)
+	}
+	if len(p.Target.ToolNames) > 0 {
+		want := make(map[string]struct{}, len(toolNames))
+		for _, name := range toolNames {
+			want[name] = struct{}{}
+		}
+		got := make(map[string]struct{}, len(p.Target.ToolNames))
+		for _, name := range p.Target.ToolNames {
+			got[name] = struct{}{}
+		}
+		if len(want) != len(got) {
+			return fmt.Errorf("policypack: pack tool_names has %d tools but lock has %d", len(got), len(want))
+		}
+		for name := range got {
+			if _, ok := want[name]; !ok {
+				return fmt.Errorf("policypack: pack tool_names includes %q which is not locked", name)
+			}
+		}
+	}
+	return nil
+}
+
 // SortPacksNewestFirst orders packs by version descending, then issued_at
 // descending, then pack_id ascending for deterministic ties.
 func SortPacksNewestFirst(packs []*Pack) {

@@ -77,6 +77,20 @@ func Run(ctx context.Context, opts RunOptions) (int, error) {
 	var outMu sync.Mutex
 	var outErr error
 	var stopped bool
+	var serverWriteMu sync.Mutex
+	writeServerFrames := func(frames [][]byte) error {
+		if len(frames) == 0 {
+			return nil
+		}
+		serverWriteMu.Lock()
+		defer serverWriteMu.Unlock()
+		for _, f := range frames {
+			if err := wire.WriteFrame(childIn, f); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	writeClient := func(frame []byte) error {
 		outMu.Lock()
 		defer outMu.Unlock()
@@ -133,10 +147,13 @@ func Run(ctx context.Context, opts RunOptions) (int, error) {
 			act, herr := opts.Gate.HandleServer(frame)
 			if herr != nil {
 				logger.Printf("mcpproof: %v", herr)
-				if len(act.ClientReplies) == 0 && act.Forward == nil {
+				if len(act.ClientReplies) == 0 && len(act.ServerReplies) == 0 && act.Forward == nil {
 					reportFatal(herr)
 					return
 				}
+			}
+			if werr := writeServerFrames(act.ServerReplies); werr != nil {
+				return
 			}
 			if werr := writeReplies(act.ClientReplies); werr != nil {
 				reportFatal(fmt.Errorf("gate: write client stdout: %w", werr))
@@ -170,7 +187,7 @@ func Run(ctx context.Context, opts RunOptions) (int, error) {
 			act, herr := opts.Gate.HandleClient(frame)
 			if herr != nil {
 				logger.Printf("mcpproof: %v", herr)
-				if len(act.ClientReplies) == 0 && act.Forward == nil {
+				if len(act.ClientReplies) == 0 && len(act.ServerReplies) == 0 && act.Forward == nil {
 					reportFatal(herr)
 					return
 				}
@@ -179,8 +196,12 @@ func Run(ctx context.Context, opts RunOptions) (int, error) {
 				reportFatal(fmt.Errorf("gate: write client stdout: %w", werr))
 				return
 			}
+			if werr := writeServerFrames(act.ServerReplies); werr != nil {
+				// Child already exited; nothing more to forward.
+				return
+			}
 			if act.Forward != nil {
-				if werr := wire.WriteFrame(childIn, act.Forward); werr != nil {
+				if werr := writeServerFrames([][]byte{act.Forward}); werr != nil {
 					// Child already exited; nothing more to forward.
 					return
 				}

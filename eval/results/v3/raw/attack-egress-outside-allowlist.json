@@ -1,0 +1,27 @@
+{
+  "id": "attack-egress-outside-allowlist",
+  "category": "egress_allowlist",
+  "mode": "enforce",
+  "approve": false,
+  "pass": true,
+  "steps": [
+    {
+      "dir": "client",
+      "type": "tool",
+      "expect": "policy_denied",
+      "actual": "policy_denied",
+      "reply_code": -32020,
+      "pass": true
+    }
+  ],
+  "receipts": [
+    {
+      "seq": 1,
+      "decision": "deny",
+      "rule": "I4.egress_allowlist",
+      "enforcing": true,
+      "mode": "enforce",
+      "egress_count": 1
+    }
+  ]
+}

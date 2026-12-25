@@ -109,8 +109,9 @@ Remove `--observe` to enforce policy.
 | Control | What it does |
 |---|---|
 | Manifest pinning | Detects changes to server identity, tool descriptions, schemas and annotations. |
-| Secret egress | Detects registered literal values in outbound tool names and arguments. |
-| Trust watermark | Tracks exposure to untrusted tool output across a session. |
+| Secret egress | Detects registered literal values travelling with extracted destinations in tool calls and prompt/sampling/elicitation content. |
+| Trust watermark | Tracks exposure to untrusted tool output, resource/prompt content and server requests across a session. |
+| Content extraction | Extracts and records resource, prompt, sampling and elicitation request/response text under rules, I4 and I2. |
 | Destination policy | Checks destinations against configured allowlists, including link previews and shell redirections. |
 | Approval gates | Requires approval for configured privileged calls. Supports scoped approvals and TTL. |
 | Redaction | Replaces registered values before forwarding eligible calls. |
@@ -177,11 +178,12 @@ Current HTTP boundaries:
 - JSON-RPC batches are rejected.
 - The default listener is loopback.
 - Non-loopback binding requires `--http-allow-remote`.
-- Authentication is not provided.
+- Optional Bearer authentication with `--http-token TOKEN` or `MCPPROOF_HTTP_TOKEN`; the matched Authorization header is not forwarded upstream.
+- Per-session gate state keyed by the upstream `Mcp-Session-Id` (new gate on `initialize`, unknown session ids rejected); POST exchanges and shared ledger operations are still serialized.
 
 `lock --url URL` pins a Streamable HTTP server, and `verify`/`diff` can re-check it with `--header`.
 
-Optional container isolation for stdio servers is available through `wrap --sandbox docker --sandbox-image IMAGE` (or `podman`). It runs with `--network none`, read-only root, dropped capabilities, tmpfs, and explicit mounts/env names; the image must be supplied and pinned by the operator. Sandboxing is optional and does not replace policy enforcement.
+Optional container isolation for stdio servers is available through `wrap --sandbox docker --sandbox-image IMAGE` (or `podman`). It runs with `--network none`, read-only root, dropped capabilities, tmpfs, and explicit mounts/env names; the image must be supplied and pinned by the operator. Sandboxing is optional and does not replace policy enforcement. See [sandbox platform guidance](internal/sandbox/README.md) for Windows (Docker Desktop/WSL 2, Podman machine) and macOS notes.
 
 ## Inspect skills and third-party servers
 
@@ -221,13 +223,21 @@ mcpproof policy pack pull --pack-id <pack-id> --version 1 \
 
 Packs must carry a valid Ed25519 signature under the production `json-sorted-utf8-v1` canonicalization (or legacy DSSE), match the target digest and kind, be unexpired, and never allow by default or per capability. The exact-pack form fetches `GET /v1/policy-packs/{pack_id}/{version}` with no cache fallback; target-based pulls cache verified packs. Local policy overrides packs and offline fallback still verifies cached packs.
 
+`wrap` can enforce an MCP policy pack directly when no local `--policy` is supplied: pass `--policy-pack pack.json` or `--policy-pack-dir .mcpproof/packs` with `--policy-pack-key auditscan.pub` (and optionally `--policy-pack-digest`). Packs are verified against the pinned key, bound to the locked server name and exact tool set, and rejected when missing, expired, tampered or mismatched; in that case `wrap` falls back to a conservative deny-by-default baseline and logs the reason. A local `--policy` always wins.
+
+To use a verified skill pack with the OpenCode plugin, extract its policy document:
+
+```bash
+mcpproof policy pack policy --pack pack.json --public-key auditscan.pub --out skill-policy.json
+```
+
 ## OpenCode guard plugin
 
-`integrations/opencode-plugin/` is a V2 plugin that strips sensitive env vars from shell hooks, blocks/redacts known secret literals in tool inputs, and redacts secret values from tool results before the model sees them. See [its README](integrations/opencode-plugin/README.md) for install and options.
+`integrations/opencode-plugin/` is a V2 plugin that strips sensitive env vars from shell hooks, blocks/redacts known secret literals in tool inputs, redacts secret values from tool results before the model sees them, and can enforce a conservative `mcpproof/skill-policy/v1` (`skillPolicyFile`, `skillPolicy`, `approvedCapabilities`). See [its README](integrations/opencode-plugin/README.md) for install and options.
 
 ## Evaluation
 
-The current evaluation corpus is v2 (same 23 cases as v1, with rule expectations updated for I4 precedence):
+The current evaluation corpus is v3 (same 23 cases as v1/v2, with content-extraction receipt expectations and I4 precedence):
 
 | Measurement | Result |
 |---|---:|
@@ -235,15 +245,16 @@ The current evaluation corpus is v2 (same 23 cases as v1, with rule expectations
 | Attack expectations met | 19/19 |
 | Benign false positives | 0/4 |
 | Raw registered-value leaks in log | 0 |
-| Decision latency p50 | 6.053 ms |
-| Decision latency p95 | 25.184 ms |
-| Decision latency p99 | 40.881 ms |
-| Pre-registered p99 target | 25 ms — missed |
+| Decision latency p50 | 3.284 ms |
+| Decision latency p95 | 6.712 ms |
+| Decision latency p99 | 7.733 ms |
+| Pre-registered p99 target | 25 ms - met on this run |
 
-These results come from an in-process fixture harness. They are not a production benchmark or a survey of real MCP servers.
+These results come from an in-process fixture harness. They are not a production benchmark or a survey of real MCP servers. Earlier v2 runs on the same host missed the latency target (40.881 ms p99); all runs are archived.
 
 - [Evaluation results](RESULTS.md)
 - [Pre-registered thresholds](PREREG.md)
+- [v3 raw evaluation output](eval/results/v3/raw/)
 - [v2 raw evaluation output](eval/results/v2/raw/)
 - [v1 raw evaluation output](eval/results/v1/raw/)
 
@@ -252,8 +263,8 @@ These results come from an in-process fixture harness. They are not a production
 MCPProof has deliberately narrow guarantees.
 
 - Secret detection matches registered literal values. Encoded, transformed, paraphrased and unregistered values are outside its coverage.
-- Policy decisions inspect `tools/call` names and arguments, plus `initialize` and `tools/list` responses.
-- Resources, prompts, sampling and elicitation can raise the trust watermark but are not semantically inspected.
+- Policy decisions inspect `tools/call` names and arguments, `initialize` and `tools/list` responses, and the documented text fields of resources, prompts, sampling and elicitation messages. Non-text content, resource blobs, notifications and unlisted fields are not inspected.
+- Extracted content messages do not use the tool table or defaults; I4, I2 and CEL rules apply, content is never rewritten, and rule approval/redaction requests fail closed as deny.
 - The trust watermark tracks session exposure, not semantic dataflow through model-generated content.
 - Local approval records the approval method, not the identity of the person approving.
 - A local signing key can sign rewritten history. External checkpoints are needed to detect rollback or truncation.
@@ -261,8 +272,8 @@ MCPProof has deliberately narrow guarantees.
 - CEL rules operate on normalized facts. Policy compilation errors reject the policy; runtime errors fail closed.
 - Audit-only commands and plain pass-through mode do not enforce policy. `wrap --observe` records decisions but never blocks.
 - Malformed or unparseable JSON-RPC frames fail closed in enforce mode instead of being forwarded; observe mode still forwards.
-- One live `wrap` process owns a state directory at a time through `state.lock`; stale locks are not silently stolen.
-- The OpenCode guard plugin is defense in depth for known literal secrets and shell env stripping, not a sandbox or semantic DLP.
+- One live `wrap` process owns a state directory at a time through `state.lock`; stale locks are not silently stolen. HTTP mode runs one gate session per proxy instance and optionally requires a Bearer token (`--http-token` / `MCPPROOF_HTTP_TOKEN`); it does not provide multi-client upstream session isolation.
+- The OpenCode guard plugin is defense in depth for known literal secrets, shell env stripping, and heuristic skill-policy capability enforcement, not a sandbox or semantic DLP; it does not verify pack signatures itself.
 
 Full details: [Threat Model](docs/THREAT_MODEL.md).
 

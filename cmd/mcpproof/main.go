@@ -230,6 +230,30 @@ parse:
 				return exitUsage
 			}
 			opts.policyPath, opts.gateFlag = v, true
+		case arg == "--policy-pack" || strings.HasPrefix(arg, "--policy-pack="):
+			v, ok := value("--policy-pack")
+			if !ok {
+				return exitUsage
+			}
+			opts.policyPackPath, opts.gateFlag = v, true
+		case arg == "--policy-pack-dir" || strings.HasPrefix(arg, "--policy-pack-dir="):
+			v, ok := value("--policy-pack-dir")
+			if !ok {
+				return exitUsage
+			}
+			opts.policyPackDir, opts.gateFlag = v, true
+		case arg == "--policy-pack-key" || strings.HasPrefix(arg, "--policy-pack-key="):
+			v, ok := value("--policy-pack-key")
+			if !ok {
+				return exitUsage
+			}
+			opts.policyPackKey, opts.gateFlag = v, true
+		case arg == "--policy-pack-digest" || strings.HasPrefix(arg, "--policy-pack-digest="):
+			v, ok := value("--policy-pack-digest")
+			if !ok {
+				return exitUsage
+			}
+			opts.policyPackDigest, opts.gateFlag = v, true
 		case arg == "--registry" || strings.HasPrefix(arg, "--registry="):
 			v, ok := value("--registry")
 			if !ok {
@@ -285,6 +309,12 @@ parse:
 			opts.upstreamURL, opts.gateFlag = v, true
 		case arg == "--http-allow-remote":
 			opts.httpAllowRemote, opts.gateFlag = true, true
+		case arg == "--http-token" || strings.HasPrefix(arg, "--http-token="):
+			v, ok := value("--http-token")
+			if !ok {
+				return exitUsage
+			}
+			opts.httpToken, opts.gateFlag = v, true
 		case arg == "--sandbox" || strings.HasPrefix(arg, "--sandbox="):
 			v, ok := value("--sandbox")
 			if !ok {
@@ -346,17 +376,23 @@ parse:
 		}
 	}
 
+	if err := validatePackPolicyOptions(opts); err != nil {
+		fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
+		writeWrapUsage(stderr)
+		return exitUsage
+	}
+	hasGatePolicy := strings.TrimSpace(opts.policyPath) != "" || packPolicyFlagsSet(opts)
 	sandboxRequested := opts.sandboxBackend != "" || opts.sandboxImage != "" || opts.sandboxNetwork != "" ||
 		len(opts.sandboxMounts) > 0 || len(opts.sandboxEnv) > 0 || opts.sandboxMemory != "" || opts.sandboxCPUs != "" || opts.sandboxPids > 0
-	httpMode := opts.httpListen != "" || opts.upstreamURL != "" || opts.httpAllowRemote
+	httpMode := opts.httpListen != "" || opts.upstreamURL != "" || opts.httpAllowRemote || opts.httpToken != ""
 	if httpMode {
 		if sandboxRequested {
 			fmt.Fprintln(stderr, "mcpproof: wrap: sandbox flags apply only to stdio servers")
 			writeWrapUsage(stderr)
 			return exitUsage
 		}
-		if strings.TrimSpace(opts.policyPath) == "" {
-			fmt.Fprintln(stderr, "mcpproof: wrap: --policy is required for HTTP mode")
+		if !hasGatePolicy {
+			fmt.Fprintln(stderr, "mcpproof: wrap: --policy or policy pack flags are required for HTTP mode")
 			writeWrapUsage(stderr)
 			return exitUsage
 		}
@@ -385,8 +421,8 @@ parse:
 	}
 
 	if opts.gateFlag {
-		if strings.TrimSpace(opts.policyPath) == "" {
-			fmt.Fprintln(stderr, "mcpproof: wrap: --policy is required for observe or enforce mode")
+		if strings.TrimSpace(opts.policyPath) == "" && !packPolicyFlagsSet(opts) {
+			fmt.Fprintln(stderr, "mcpproof: wrap: --policy or policy pack flags are required for observe or enforce mode")
 			writeWrapUsage(stderr)
 			return exitUsage
 		}
@@ -467,6 +503,13 @@ Flags:
   --max-message-bytes N   Largest accepted message in bytes, excluding the
                           trailing newline (default %d)
   --policy PATH           Policy file (YAML or JSON, mcpproof/policy/v1)
+  --policy-pack FILE      Verified mcp-policy pack used when --policy is absent
+  --policy-pack-dir DIR   Directory of verified packs; selects the newest pack
+                          matching the locked server name and tool set
+  --policy-pack-key PATH  Trusted Ed25519 public key (PEM/base64/hex) required
+                          to verify --policy-pack or --policy-pack-dir packs
+  --policy-pack-digest D  Optional sha256:<64 hex> target identity digest
+                          filter for pack selection
   --registry PATH         Registered values file (secrets/canaries)
   --lock PATH             Lock file (default "mcp.lock")
   --server ID             Server entry in the lock (default: the only entry)
@@ -480,6 +523,10 @@ Flags:
                           (e.g. 127.0.0.1:8765; loopback required by default)
   --upstream URL          Streamable HTTP mode: upstream MCP endpoint URL
   --http-allow-remote     Permit binding a non-loopback HTTP listen address
+  --http-token TOKEN      Require Authorization: Bearer TOKEN on local HTTP
+                          requests (or set MCPPROOF_HTTP_TOKEN; prefer the env
+                          var so the token is not visible in process args);
+                          the matched header is not forwarded upstream
   --sandbox BACKEND       Run the stdio server in a container: docker, podman,
                           or none (opt-in isolation; default off)
   --sandbox-image IMAGE   Container image for --sandbox (required for docker/podman)

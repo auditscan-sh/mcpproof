@@ -64,6 +64,7 @@ type fakeUpstream struct {
 	drift        bool
 	toolsListSSE bool
 	deletes      int
+	authHeaders  []string
 }
 
 func (u *fakeUpstream) record(method, tool, echoText string) {
@@ -109,6 +110,9 @@ func (u *fakeUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	case http.MethodPost:
+		u.mu.Lock()
+		u.authHeaders = append(u.authHeaders, r.Header.Get("Authorization"))
+		u.mu.Unlock()
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -604,6 +608,135 @@ func TestHTTPProxyOriginContentTypeAndMalformedUpstream(t *testing.T) {
 	}, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "invalid JSON-RPC") || strings.Contains(string(data), "weird") {
 		t.Fatalf("malformed upstream SSE: status=%d body=%s", resp.StatusCode, data)
+	}
+}
+
+func TestHTTPProxyPerSessionGateIsolation(t *testing.T) {
+	f := newHTTPFixture(t, false, false)
+	upURL, err := url.Parse(f.upstream.URL + "/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{
+		Gate: f.gate, Upstream: upURL, MaxMessageBytes: 1 << 20,
+		GateFactory: f.gate.Fork,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httptest.NewServer(srv)
+	defer proxy.Close()
+	do := func(body string, headers map[string]string) (*http.Response, []byte) {
+		req, err := http.NewRequest(http.MethodPost, proxy.URL+"/mcp", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		return resp, data
+	}
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
+	resp, data := do(initBody, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "fixture-http") {
+		t.Fatalf("initialize: status=%d body=%s", resp.StatusCode, data)
+	}
+	sid := resp.Header.Get("Mcp-Session-Id")
+	if sid == "" {
+		t.Fatal("upstream did not issue a session id")
+	}
+	srv.sessionsMu.Lock()
+	sessionGate := srv.sessions[sid]
+	srv.sessionsMu.Unlock()
+	if sessionGate == nil || sessionGate == f.gate {
+		t.Fatal("initialize did not bind a fresh per-session gate")
+	}
+	if sessionGate.SessionID() == f.gate.SessionID() {
+		t.Fatal("per-session gate reused base session id")
+	}
+	// A request with the bound session id routes to that session's gate.
+	resp, data = do(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`, map[string]string{"Mcp-Session-Id": sid})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "read_note") {
+		t.Fatalf("session tools/list: status=%d body=%s", resp.StatusCode, data)
+	}
+	// An unknown session id is rejected rather than silently creating a fresh
+	// trust state.
+	if resp, _ := do(`{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}`, map[string]string{"Mcp-Session-Id": "attacker-chosen"}); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown session status=%d, want 404", resp.StatusCode)
+	}
+	// Direct helper coverage for independent sessions and delete cleanup.
+	g2, err := srv.newInitializeGate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.bindSession("second", g2)
+	got, err := srv.selectedGate("second")
+	if err != nil || got != g2 || got == sessionGate {
+		t.Fatalf("second session gate mismatch: %v %p", err, got)
+	}
+	srv.deleteSession("second")
+	if _, err := srv.selectedGate("second"); err == nil {
+		t.Fatal("deleted session still resolvable")
+	}
+}
+
+func TestHTTPProxyTokenAuthentication(t *testing.T) {
+	f := newHTTPFixture(t, false, false)
+	upURL, err := url.Parse(f.upstream.URL + "/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{Gate: f.gate, Upstream: upURL, MaxMessageBytes: 1 << 20, Token: "proxy-secret-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httptest.NewServer(srv)
+	defer proxy.Close()
+	do := func(auth string) (*http.Response, []byte) {
+		body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`)
+		req, err := http.NewRequest(http.MethodPost, proxy.URL+"/mcp", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		return resp, data
+	}
+	// Missing and wrong tokens are rejected before reaching the upstream gate.
+	if resp, _ := do(""); resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") != "Bearer" {
+		t.Fatalf("missing token: status=%d header=%q", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+	}
+	if resp, _ := do("Bearer wrong-token"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong token: status=%d", resp.StatusCode)
+	}
+	if methods, _, _, _ := f.fake.snapshot(); len(methods) != 0 {
+		t.Fatalf("unauthorized requests reached upstream: %v", methods)
+	}
+	// The matching token is accepted and stripped before forwarding upstream.
+	resp, data := do("Bearer proxy-secret-token")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "fixture-http") {
+		t.Fatalf("authorized request: status=%d body=%s", resp.StatusCode, data)
+	}
+	f.fake.mu.Lock()
+	defer f.fake.mu.Unlock()
+	if len(f.fake.authHeaders) != 1 || f.fake.authHeaders[0] != "" {
+		t.Fatalf("proxy token reached upstream: %v", f.fake.authHeaders)
 	}
 }
 

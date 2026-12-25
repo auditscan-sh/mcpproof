@@ -17,6 +17,13 @@
 import fs from "node:fs"
 import path from "node:path"
 
+import {
+  CAPABILITY_IDS,
+  evaluateSkillPolicy,
+  normalizeApprovedCapabilities,
+  validateSkillPolicy,
+} from "./policy.js"
+
 /** Default tools whose input is treated as local read-only work. */
 export const DEFAULT_SAFE_TOOLS = Object.freeze(["read", "list", "grep", "glob"])
 
@@ -44,6 +51,9 @@ export const DEFAULT_OPTIONS = Object.freeze({
   minSecretLength: 8,
   maxLogEntries: 200,
   logFile: null,
+  skillPolicy: null,
+  skillPolicyFile: null,
+  approvedCapabilities: Object.freeze([]),
 })
 
 const SHELL_TOKENS = new Set([
@@ -193,6 +203,11 @@ export function normalizeOptions(raw) {
     typeof src.logFile === "string" && src.logFile.trim().length > 0
       ? src.logFile
       : null
+  const skillPolicy = src.skillPolicy === undefined ? null : src.skillPolicy
+  const skillPolicyFile =
+    typeof src.skillPolicyFile === "string" && src.skillPolicyFile.trim().length > 0
+      ? src.skillPolicyFile
+      : null
   return {
     mode,
     secrets: [...secrets],
@@ -202,6 +217,9 @@ export function normalizeOptions(raw) {
     minSecretLength: intOr(src.minSecretLength, 8, 1),
     maxLogEntries: intOr(src.maxLogEntries, 200, 0),
     logFile,
+    skillPolicy,
+    skillPolicyFile,
+    approvedCapabilities: stringList(src.approvedCapabilities),
   }
 }
 
@@ -629,6 +647,78 @@ export function isSensitiveFilePath(filePath) {
   )
 }
 
+const PACKAGE_INSTALL_RE =
+  /\b(?:npx|pnpm\s+dlx|yarn\s+dlx|pipx|uvx|bunx)\b|\b(?:npm|pnpm|yarn|bun|pip|pip3|uv|gem|cargo|go|apt|apt-get|apk|brew|pacman|dnf|yum|composer|nuget|choco|winget)\s+(?:install|add|i|ci|get)\b/i
+const PROCESS_SPAWN_RE =
+  /\b(?:nohup|setsid|daemonize|tmux|screen|start\s+\/b|child_process)\b|(?:^|[^&])&(?:\s|$|[;\n])/i
+const NETWORK_COMMAND_RE =
+  /\b(?:curl|wget|nc|netcat|ncat|ssh|scp|sftp|ftp|telnet|rsync|aria2c)\b|(?:https?|wss?|ftp):\/\//i
+const FILESYSTEM_WRITE_RE =
+  /(?:^|[^>])>{1,2}(?!&)|\b(?:tee|touch|mkdir|rmdir|rm|mv|cp|chmod|chown|ln|dd|truncate|unlink|shred|install)\b|\bsed\s+-i\b|\bgit\s+(?:clone|checkout|reset|clean|rm)\b/i
+const ENV_READ_RE =
+  /\$(?:\{?(?:env:)?[A-Za-z_][A-Za-z0-9_]*)|%[A-Za-z_][A-Za-z0-9_]*%|\b(?:printenv|env|set)\b|\b(?:process\.env|os\.environ)\b/i
+
+function referencesCredentialPath(value) {
+  if (typeof value !== "string" || value.length === 0) return false
+  if (
+    /(?:\/etc\/(?:shadow|passwd)|(?:^|[\s/\\])\.ssh[\/\\]|\.aws[\/\\]credentials|\.kube[\/\\]config)/i.test(
+      value,
+    )
+  ) {
+    return true
+  }
+  for (const token of value.split(/[\s"'`=,;:()[\]{}|&<>]+/)) {
+    const cleaned = token.replace(/^[\s"'`]+|[\s"'`]+$/g, "")
+    if (cleaned && isSensitiveFilePath(cleaned)) return true
+  }
+  return false
+}
+
+/**
+ * Map a tool call to the static capability ids it appears to exercise. It is
+ * intentionally heuristic and can over-report (for example a URL inside a
+ * shell command counts as network_egress), because skill policies are
+ * conservative deny/require_approval rules.
+ *
+ * @param {unknown} tool
+ * @param {unknown} input
+ * @param {Record<string, any>} [rawOptions]
+ * @returns {string[]}
+ */
+export function capabilitiesForTool(tool, input, rawOptions = {}) {
+  const options = normalizeOptions(rawOptions)
+  const cls = classifyTool(tool, options)
+  const name = typeof tool === "string" ? tool : ""
+  const tokens = tokenizeToolName(name)
+  const strings = collectStrings(input)
+  const text = strings.join("\n")
+  const caps = new Set()
+
+  if (cls.category === "shell") {
+    caps.add("shell_exec")
+    if (PACKAGE_INSTALL_RE.test(text)) caps.add("package_install")
+    if (PROCESS_SPAWN_RE.test(text)) caps.add("process_spawn")
+    if (NETWORK_COMMAND_RE.test(text)) caps.add("network_egress")
+    if (FILESYSTEM_WRITE_RE.test(text)) caps.add("filesystem_write")
+    if (ENV_READ_RE.test(text)) caps.add("env_read")
+  }
+  if (cls.category === "network" || tokens.some((token) => NETWORK_TOKENS.has(token))) {
+    caps.add("network_egress")
+  }
+  if (cls.category === "write" || tokens.some((token) => WRITE_TOKENS.has(token))) {
+    caps.add("filesystem_write")
+  }
+  if (strings.some((value) => referencesCredentialPath(value))) {
+    caps.add("credential_file_access")
+  }
+  // Non-safe tools that do not fit a known category are treated as "other"
+  // so a conservative policy can deny or require approval for them.
+  if (!cls.safe && cls.category === "other") {
+    caps.add("other")
+  }
+  return CAPABILITY_IDS.filter((id) => caps.has(id))
+}
+
 function upperSet(values) {
   return new Set(values.map((value) => value.toUpperCase()))
 }
@@ -770,6 +860,44 @@ export function createGuard(rawOptions = {}, runtime = {}) {
   const literalMatcher = buildLiteralMatcher(secretEntries)
   const allowedEnv = upperSet(options.allowEnv)
   const sensitiveEnvNames = sensitiveEnvNamesFor(env, options, secretValues)
+  const readFileForPolicy =
+    typeof runtime.readFile === "function"
+      ? runtime.readFile
+      : (filePath) => fs.readFileSync(filePath, "utf8")
+  const policyConfigured =
+    options.skillPolicy !== null || options.skillPolicyFile !== null
+  let skillPolicy = null
+  let skillPolicyUnavailable = false
+  if (policyConfigured) {
+    try {
+      let rawPolicy = options.skillPolicy
+      if (rawPolicy === null) {
+        const configuredPath = options.skillPolicyFile
+        const filePath =
+          path.isAbsolute(configuredPath) || !runtime.directory
+            ? configuredPath
+            : path.join(runtime.directory, configuredPath)
+        const fileData = readFileForPolicy(filePath)
+        const text =
+          typeof fileData === "string"
+            ? fileData
+            : Buffer.isBuffer(fileData)
+              ? fileData.toString("utf8")
+              : ""
+        if (text.length === 0 || text.length > 1 << 20) {
+          throw new Error("skill policy file is empty or too large")
+        }
+        rawPolicy = JSON.parse(text)
+      }
+      skillPolicy = validateSkillPolicy(rawPolicy)
+    } catch {
+      // Fail closed with a generic error; never include policy file contents.
+      skillPolicyUnavailable = true
+    }
+  }
+  const approvedCapabilities = normalizeApprovedCapabilities(
+    options.approvedCapabilities,
+  )
 
   /** @type {Array<Record<string, unknown>>} */
   const logEntries = []
@@ -806,6 +934,60 @@ export function createGuard(rawOptions = {}, runtime = {}) {
     return cleaned.length > 200 ? `${cleaned.slice(0, 197)}...` : cleaned
   }
 
+  const checkSkillPolicy = (hook, tool, capabilities) => {
+    if (!policyConfigured) return
+    if (skillPolicyUnavailable) {
+      record({
+        hook,
+        action: "block",
+        tool,
+        capabilities,
+        policyReason: "skill-policy-unavailable",
+      })
+      throw new Error(`mcpproof guard blocked ${tool}: skill policy unavailable`)
+    }
+    const result = evaluateSkillPolicy(
+      skillPolicy,
+      capabilities,
+      approvedCapabilities,
+    )
+    if (!result || !result.blocked) {
+      if (result && result.approved.length > 0) {
+        record({
+          hook,
+          action: "allow",
+          tool,
+          capabilities: result.triggered,
+          policyReason: "skill-policy-approved",
+          approved: result.approved,
+        })
+      }
+      return
+    }
+    const parts = []
+    if (result.denied.length > 0) {
+      parts.push(`skill policy denies capability ${result.denied.join(", ")}`)
+    }
+    if (result.needsApproval.length > 0) {
+      parts.push(
+        `skill policy requires approval for capability ${result.needsApproval.join(", ")} (approve locally with options.approvedCapabilities)`,
+      )
+    }
+    record({
+      hook,
+      action: "block",
+      tool,
+      capabilities: result.triggered,
+      policyReason:
+        result.denied.length > 0
+          ? "skill-policy-deny"
+          : "skill-policy-require-approval",
+      denied: result.denied,
+      needsApproval: result.needsApproval,
+    })
+    throw new Error(`mcpproof guard blocked ${tool}: ${parts.join("; ")}`)
+  }
+
   const blockMessage = (tool, parts, destinations) => {
     let message = `mcpproof guard blocked ${tool}: ${parts.join("; ")}`
     if (destinations.length > 0) {
@@ -824,6 +1006,12 @@ export function createGuard(rawOptions = {}, runtime = {}) {
     const cls = classifyTool(tool, options)
     const strings = collectStrings(event.input)
     const isShell = cls.category === "shell"
+
+    checkSkillPolicy(
+      "tool.execute.before",
+      tool,
+      capabilitiesForTool(tool, event.input, options),
+    )
 
     const literalLabels = new Set()
     let literalCount = 0
@@ -1041,6 +1229,12 @@ export function createGuard(rawOptions = {}, runtime = {}) {
    */
   const shellCreateBefore = (event) => {
     if (!event || typeof event !== "object") return
+    const command = typeof event.command === "string" ? event.command : ""
+    checkSkillPolicy(
+      "shell.create.before",
+      "shell",
+      capabilitiesForTool("shell", { command }, options),
+    )
     const envObject =
       event.env && typeof event.env === "object" && !Array.isArray(event.env)
         ? event.env
@@ -1066,7 +1260,6 @@ export function createGuard(rawOptions = {}, runtime = {}) {
       })
     }
 
-    const command = typeof event.command === "string" ? event.command : ""
     const refs = shellRefs(command, (name) => {
       const upper = name.toUpperCase()
       if (allowedEnv.has(upper)) return false

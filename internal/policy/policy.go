@@ -219,6 +219,42 @@ func (p *Policy) Validate() error {
 	return nil
 }
 
+// ConservativeBaseline returns a valid deny-by-default policy with an empty
+// egress allowlist and no allowed tools. It is the fallback when a requested
+// policy pack is missing, expired, revoked, mismatched, or fails verification.
+func ConservativeBaseline(name string) *Policy {
+	if strings.TrimSpace(name) == "" {
+		name = "mcpproof-conservative-baseline"
+	}
+	return &Policy{
+		Schema:        SchemaV1,
+		PolicyVersion: 1,
+		Name:          name,
+		Defaults: Defaults{
+			Decision:        "deny",
+			OnError:         "deny",
+			OnLedgerFailure: "deny",
+		},
+		Egress: Egress{
+			AllowHosts:         []string{},
+			DenyPrivateRanges:  true,
+			DenyLinkPreviews:   true,
+			DenyShellRedirects: true,
+		},
+		Secrets: Secrets{
+			RegistryID:     "local",
+			RegistryDigest: "auto",
+			ValueRefMode:   "opaque_id",
+		},
+		Tools: map[string]ToolPolicy{},
+		Approvals: Approvals{
+			Scope:              "call",
+			DefaultTTLSeconds:  300,
+			RequireLocalMethod: "tty:local-user",
+		},
+	}
+}
+
 // BindRegistry checks registryID against the policy and pins digest.
 func (p *Policy) BindRegistry(registryID, digest string) error {
 	if p == nil {
@@ -275,6 +311,10 @@ func Evaluate(p *Policy, f facts.Facts) Outcome {
 		return out
 	}
 
+	if IsContentOperation(f.Operation) {
+		return evaluateContent(p, f)
+	}
+
 	// I2. Registered secret to egress is denied unless a prior valid approval
 	// declassifies it, or redaction is enabled and the rest of the policy would
 	// otherwise allow the call. Evaluate the rest of the policy first so a hard
@@ -301,6 +341,51 @@ func Evaluate(p *Policy, f facts.Facts) Outcome {
 		// Rule deny and default deny win over I2 declassification/redaction.
 		return base
 	}
+}
+
+// IsContentOperation reports whether operation is a non-tool protocol message
+// whose inspected strings produce content facts (resource/prompt content and
+// sampling/elicitation requests or responses).
+func IsContentOperation(operation string) bool {
+	switch operation {
+	case "resources/read", "prompts/get", "sampling/createMessage", "elicitation/create":
+		return true
+	default:
+		return false
+	}
+}
+
+// evaluateContent applies policy CEL rules and the I2 secret-egress heuristic
+// to non-tool content messages. The tool table and defaults.decision do not
+// govern content operations; without a matching rule the message is allowed
+// (after I4/I2 checks) so normal resource, prompt, sampling and elicitation
+// flows keep working under a default-deny tool policy. Content messages do not
+// support approval or redaction actions: a rule asking for either fails closed
+// as a deny, and I2 always denies because non-tools/call payloads are never
+// rewritten.
+func evaluateContent(p *Policy, f facts.Facts) Outcome {
+	ruleOut, matched := ruleDecision(p, f)
+	if matched && ruleOut.Decision != "allow" {
+		if ruleOut.Decision == "deny" {
+			return ruleOut
+		}
+		return Outcome{
+			Decision:     "deny",
+			MatchedRules: append([]string(nil), ruleOut.MatchedRules...),
+			Reason:       ruleOut.Reason + " (content operations do not support approval or redaction)",
+		}
+	}
+	if len(f.SensitivityRefs) > 0 && len(f.EgressExtractions) > 0 {
+		return Outcome{
+			Decision:     "deny",
+			MatchedRules: []string{"I2.secret_egress"},
+			Reason:       "registered value paired with egress in content",
+		}
+	}
+	if matched {
+		return ruleOut
+	}
+	return Outcome{Decision: "allow", MatchedRules: []string{"policy.content"}, Reason: "protocol content permitted by policy"}
 }
 
 func evaluateAfterEgress(p *Policy, f facts.Facts) Outcome {

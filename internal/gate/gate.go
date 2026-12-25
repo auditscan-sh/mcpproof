@@ -86,6 +86,10 @@ type Config struct {
 type Action struct {
 	Forward       []byte
 	ClientReplies [][]byte
+	// ServerReplies are frames (for example JSON-RPC error responses) sent to
+	// the MCP server when the gate rejects a server-initiated request or a
+	// client response to one.
+	ServerReplies [][]byte
 }
 
 type pendingEntry struct {
@@ -98,29 +102,31 @@ type pendingEntry struct {
 type Gate struct {
 	mu sync.Mutex
 
-	lock           *lockfile.Lock
-	serverID       string
-	server         lockfile.Server
-	lockedSnap     lock.Snapshot
-	policy         *policy.Policy
-	registry       *registry.Registry
-	mode           string
-	log            *evidence.DecisionLog
-	signer         *evidence.Signer
-	sessionID      string
-	clock          func() time.Time
-	approver       Approver
-	approvals      *approvals.Store
-	transcript     *transcript.Store
-	stderr         io.Writer
-	watermark      facts.Trust
-	pending        map[string]pendingEntry
-	pendingSeq     uint64
-	toolsList      *ToolsListTracker
-	lockDigest     string
-	policyDigest   string
-	registryDigest string
-	manifestDigest string
+	lock             *lockfile.Lock
+	serverID         string
+	server           lockfile.Server
+	lockedSnap       lock.Snapshot
+	policy           *policy.Policy
+	registry         *registry.Registry
+	mode             string
+	log              *evidence.DecisionLog
+	signer           *evidence.Signer
+	sessionID        string
+	clock            func() time.Time
+	approver         Approver
+	approvals        *approvals.Store
+	transcript       *transcript.Store
+	stderr           io.Writer
+	watermark        facts.Trust
+	pending          map[string]pendingEntry
+	pendingSeq       uint64
+	serverPending    map[string]pendingEntry
+	serverPendingSeq uint64
+	toolsList        *ToolsListTracker
+	lockDigest       string
+	policyDigest     string
+	registryDigest   string
+	manifestDigest   string
 }
 
 // New validates inputs and builds a Gate.
@@ -222,11 +228,37 @@ func New(cfg Config) (*Gate, error) {
 		stderr:         stderr,
 		watermark:      facts.TrustSystem,
 		pending:        make(map[string]pendingEntry),
+		serverPending:  make(map[string]pendingEntry),
 		toolsList:      newToolsListTracker(),
 		lockDigest:     lockDigest,
 		policyDigest:   policyDigest,
 		registryDigest: cfg.Registry.Digest(),
 		manifestDigest: lock.DigestBytes(canonServer),
+	}, nil
+}
+
+// Fork builds a new independent gate session that shares the same lock,
+// policy, registry, ledger, signer, approval store, transcript store and
+// digests but has its own session id, pending request tables, pagination
+// tracker and trust watermark. Callers must serialize operations across forks
+// that share a DecisionLog (the HTTP proxy does) so ledger sequence updates
+// stay atomic.
+func (g *Gate) Fork() (*Gate, error) {
+	if g == nil {
+		return nil, errors.New("gate: nil gate")
+	}
+	h, err := randomHex(12)
+	if err != nil {
+		return nil, err
+	}
+	return &Gate{
+		lock: g.lock, serverID: g.serverID, server: g.server, lockedSnap: g.lockedSnap,
+		policy: g.policy, registry: g.registry, mode: g.mode, log: g.log, signer: g.signer,
+		sessionID: "sess_" + h, clock: g.clock, approver: g.approver, approvals: g.approvals,
+		transcript: g.transcript, stderr: g.stderr, watermark: facts.TrustSystem,
+		pending: make(map[string]pendingEntry), serverPending: make(map[string]pendingEntry),
+		toolsList: newToolsListTracker(), lockDigest: g.lockDigest, policyDigest: g.policyDigest,
+		registryDigest: g.registryDigest, manifestDigest: g.manifestDigest,
 	}, nil
 }
 
@@ -261,6 +293,17 @@ func (g *Gate) HandleClient(frame []byte) (Action, error) {
 		return g.rejectClient(msg, wire.CodeInvalidRequest, "tools/call must be a request with an id"), nil
 	}
 	if !msg.IsRequest() {
+		if msg.IsResponse() {
+			if idKey, keyErr := msg.CanonicalIDKey(); keyErr == nil {
+				if entry, ok := g.serverPending[idKey]; ok {
+					delete(g.serverPending, idKey)
+					if len(msg.Error) == 0 && len(msg.Result) > 0 &&
+						(entry.method == "sampling/createMessage" || entry.method == "elicitation/create") {
+						return g.handleContentEventLocked(frame, msg, "client", entry.method, entry.method, true)
+					}
+				}
+			}
+		}
 		if msg.IsNotification() && msg.Method == "notifications/cancelled" {
 			g.handleCancelledLocked(msg)
 		}
@@ -282,6 +325,13 @@ func (g *Gate) HandleClient(frame []byte) (Action, error) {
 	if msg.Method == "tools/list" {
 		return g.handleToolsListRequestLocked(frame, msg, idKey)
 	}
+	if msg.Method == "prompts/get" {
+		act, herr := g.handleContentEventLocked(frame, msg, "client", "prompts/get", "prompts/get", false)
+		if act.Forward != nil {
+			g.setPendingLocked(idKey, pendingEntry{method: "prompts/get"})
+		}
+		return act, herr
+	}
 	g.setPendingLocked(idKey, pendingEntry{method: msg.Method})
 	g.watermark = facts.JoinTrust(g.watermark, facts.TrustUser)
 	return Action{Forward: frame}, nil
@@ -301,6 +351,7 @@ func (g *Gate) purgeExpiredPendingLocked(now time.Time) {
 			delete(g.pending, key)
 		}
 	}
+	g.purgeServerPendingLocked(now)
 }
 
 func (g *Gate) setPendingLocked(key string, entry pendingEntry) {
@@ -733,6 +784,9 @@ func (g *Gate) HandleServer(frame []byte) (Action, error) {
 		case "tools/call":
 			g.watermark = facts.JoinTrust(g.watermark, facts.TrustToolOutput)
 		case "resources/read", "prompts/get":
+			if len(msg.Error) == 0 {
+				return g.handleContentEventLocked(frame, msg, "server", method, method, false)
+			}
 			g.watermark = facts.JoinTrust(g.watermark, facts.TrustExternalContent)
 		}
 		if method == "tools/list" {
@@ -749,8 +803,17 @@ func (g *Gate) HandleServer(frame []byte) (Action, error) {
 		}
 		return Action{Forward: frame}, nil
 	}
-	// Server requests (sampling, elicitation, roots) and notifications are
-	// external content.
+	// Server requests (sampling, elicitation) are evaluated as external-content
+	// events; their success is correlated with the client's later response.
+	if msg.IsRequest() && (msg.Method == "sampling/createMessage" || msg.Method == "elicitation/create") {
+		idKey, keyErr := msg.CanonicalIDKey()
+		act, herr := g.handleContentEventLocked(frame, msg, "server", msg.Method, msg.Method, true)
+		if act.Forward != nil && keyErr == nil {
+			g.setServerPendingLocked(idKey, pendingEntry{method: msg.Method})
+		}
+		return act, herr
+	}
+	// Server requests (roots/list, etc.) and notifications are external content.
 	if msg.Method != "" {
 		g.watermark = facts.JoinTrust(g.watermark, facts.TrustExternalContent)
 	}

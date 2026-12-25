@@ -18,34 +18,38 @@ import (
 	"github.com/auditscan-sh/mcpproof/internal/evidence"
 	"github.com/auditscan-sh/mcpproof/internal/gate"
 	"github.com/auditscan-sh/mcpproof/internal/lockfile"
-	"github.com/auditscan-sh/mcpproof/internal/policy"
 	"github.com/auditscan-sh/mcpproof/internal/registry"
 	"github.com/auditscan-sh/mcpproof/internal/statelock"
 	"github.com/auditscan-sh/mcpproof/internal/transcript"
 )
 
 type wrapOptions struct {
-	maxBytes        int
-	policyPath      string
-	registryPath    string
-	lockPath        string
-	serverID        string
-	stateDir        string
-	transcriptStore string
-	transcriptKey   string
-	httpListen      string
-	upstreamURL     string
-	httpAllowRemote bool
-	sandboxBackend  string
-	sandboxImage    string
-	sandboxNetwork  string
-	sandboxMounts   []string
-	sandboxEnv      []string
-	sandboxMemory   string
-	sandboxCPUs     string
-	sandboxPids     int
-	observe         bool
-	gateFlag        bool
+	maxBytes         int
+	policyPath       string
+	policyPackPath   string
+	policyPackDir    string
+	policyPackKey    string
+	policyPackDigest string
+	registryPath     string
+	lockPath         string
+	serverID         string
+	stateDir         string
+	transcriptStore  string
+	transcriptKey    string
+	httpListen       string
+	upstreamURL      string
+	httpAllowRemote  bool
+	httpToken        string
+	sandboxBackend   string
+	sandboxImage     string
+	sandboxNetwork   string
+	sandboxMounts    []string
+	sandboxEnv       []string
+	sandboxMemory    string
+	sandboxCPUs      string
+	sandboxPids      int
+	observe          bool
+	gateFlag         bool
 }
 
 type gateRuntime struct {
@@ -88,7 +92,7 @@ func buildGateRuntime(opts wrapOptions, stderr io.Writer) (*gateRuntime, int) {
 		return nil, exitFailure
 	}
 
-	pol, err := policy.Load(opts.policyPath)
+	pol, err := resolveRuntimePolicy(opts, l, serverID, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "mcpproof: wrap: %v\n", err)
 		return nil, exitFailure

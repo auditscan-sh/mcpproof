@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,20 +35,40 @@ type Config struct {
 	Logger           io.Writer
 	Client           *http.Client
 	AllowNonLoopback bool
+	// Token optionally requires every request to carry Authorization: Bearer
+	// <token>. The matching header is consumed by the proxy and not forwarded
+	// upstream.
+	Token string
+	// GateFactory, when set, creates an independent gate state for each
+	// Streamable HTTP session. Sessions are keyed by the upstream-issued
+	// Mcp-Session-Id header bound during initialize. A nil factory preserves
+	// the single shared gate behavior.
+	GateFactory func() (*gate.Gate, error)
 }
+
+const maxHTTPSessions = 1024
 
 // Server is an HTTP handler and listener that wraps one upstream MCP endpoint.
 type Server struct {
-	gate       *gate.Gate
-	upstream   *url.URL
-	listenAddr string
-	maxBytes   int
-	logger     io.Writer
-	client     *http.Client
+	gate        *gate.Gate
+	upstream    *url.URL
+	listenAddr  string
+	maxBytes    int
+	logger      io.Writer
+	client      *http.Client
+	token       string
+	gateFactory func() (*gate.Gate, error)
 
 	mu     sync.Mutex
 	addr   string
 	postMu sync.Mutex
+	// gateMu serializes calls into gates that share one decision log so
+	// sequence allocation and append remain atomic across sessions.
+	gateMu sync.Mutex
+	// sessionsMu guards sessions, a map from upstream-issued Mcp-Session-Id to
+	// a per-session gate when gateFactory is configured.
+	sessionsMu sync.Mutex
+	sessions   map[string]*gate.Gate
 }
 
 var hopHeaders = map[string]bool{
@@ -110,13 +131,81 @@ func New(cfg Config) (*Server, error) {
 		logger = io.Discard
 	}
 	return &Server{
-		gate:       cfg.Gate,
-		upstream:   cfg.Upstream,
-		listenAddr: net.JoinHostPort(host, port),
-		maxBytes:   maxBytes,
-		logger:     logger,
-		client:     client,
+		gate:        cfg.Gate,
+		upstream:    cfg.Upstream,
+		listenAddr:  net.JoinHostPort(host, port),
+		maxBytes:    maxBytes,
+		logger:      logger,
+		client:      client,
+		token:       strings.TrimSpace(cfg.Token),
+		gateFactory: cfg.GateFactory,
+		sessions:    make(map[string]*gate.Gate),
 	}, nil
+}
+
+// selectedGate resolves the gate for an HTTP session. When no factory is
+// configured every request shares the configured gate. Unknown non-empty
+// session ids are rejected rather than silently resetting trust state.
+func (s *Server) selectedGate(sessionID string) (*gate.Gate, error) {
+	if s.gateFactory == nil {
+		return s.gate, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return s.gate, nil
+	}
+	s.sessionsMu.Lock()
+	defer s.sessionsMu.Unlock()
+	if g, ok := s.sessions[sessionID]; ok {
+		return g, nil
+	}
+	return nil, errUnknownSession
+}
+
+var errUnknownSession = errors.New("unknown MCP session")
+
+// newInitializeGate returns a fresh per-session gate for an initialize
+// request when a factory is configured. It is bound to the upstream-issued
+// session id after the initialize response headers arrive.
+func (s *Server) newInitializeGate() (*gate.Gate, error) {
+	if s.gateFactory == nil {
+		return s.gate, nil
+	}
+	return s.gateFactory()
+}
+
+func (s *Server) bindSession(sessionID string, g *gate.Gate) {
+	sessionID = strings.TrimSpace(sessionID)
+	if s.gateFactory == nil || sessionID == "" || g == nil {
+		return
+	}
+	s.sessionsMu.Lock()
+	defer s.sessionsMu.Unlock()
+	if _, exists := s.sessions[sessionID]; !exists && len(s.sessions) >= maxHTTPSessions {
+		return
+	}
+	s.sessions[sessionID] = g
+}
+
+func (s *Server) deleteSession(sessionID string) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	s.sessionsMu.Lock()
+	delete(s.sessions, sessionID)
+	s.sessionsMu.Unlock()
+}
+
+// authorized checks the optional Bearer proxy token in constant time.
+func (s *Server) authorized(r *http.Request) bool {
+	const prefix = "Bearer "
+	header := r.Header.Get("Authorization")
+	if len(header) <= len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
+		return false
+	}
+	got := strings.TrimSpace(header[len(prefix):])
+	return subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1
 }
 
 func isLoopbackHost(host string) bool {
@@ -178,6 +267,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/mcp" {
 		http.NotFound(w, r)
 		return
+	}
+	if s.token != "" {
+		if !s.authorized(r) {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			writeRPCError(w, http.StatusUnauthorized, -32001, "authentication required")
+			return
+		}
+		// The proxy consumed its Bearer credential; never relay it upstream.
+		r.Header.Del("Authorization")
 	}
 	switch r.Method {
 	case http.MethodPost:
@@ -305,7 +403,44 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	frame := append(append([]byte(nil), trimmed...), '\n')
-	act, gerr := s.gate.HandleClient(frame)
+	sessionID := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+	reqGate := s.gate
+	bindInitialize := false
+	if s.gateFactory != nil {
+		if sessionID != "" {
+			g, gerr := s.selectedGate(sessionID)
+			if gerr != nil {
+				writeRPCError(w, http.StatusNotFound, -32001, "unknown MCP session")
+				return
+			}
+			reqGate = g
+		} else if msg.Method == "initialize" {
+			g, gerr := s.newInitializeGate()
+			if gerr != nil {
+				writeRPCError(w, http.StatusInternalServerError, -32603, "cannot create session gate")
+				return
+			}
+			reqGate = g
+			bindInitialize = true
+		}
+	}
+	s.gateMu.Lock()
+	act, gerr := reqGate.HandleClient(frame)
+	s.gateMu.Unlock()
+	if len(act.ServerReplies) > 0 {
+		if act.Forward == nil {
+			for _, reply := range act.ServerReplies {
+				s.postUpstreamReply(r.Context(), r.Header, reply)
+			}
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		if gerr != nil {
+			fmt.Fprintf(s.logger, "mcpproof: http gate error: %v\n", gerr)
+			writeRPCError(w, http.StatusBadGateway, -32603, "gate error")
+			return
+		}
+	}
 	if replies := firstReplyOrNil(act); len(replies) > 0 {
 		writeJSONRPCReply(w, replies)
 		return
@@ -330,6 +465,9 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
+	if bindInitialize {
+		s.bindSession(resp.Header.Get("Mcp-Session-Id"), reqGate)
+	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if resp.StatusCode == http.StatusOK && strings.Contains(ct, "text/event-stream") {
 		copyHeaders(w.Header(), resp.Header)
@@ -338,19 +476,19 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		if err := s.relaySSE(w, resp.Body); err != nil {
+		if err := s.relaySSE(w, resp.Body, r.Context(), r.Header, reqGate); err != nil {
 			fmt.Fprintf(s.logger, "mcpproof: http SSE relay error: %v\n", err)
 		}
 		return
 	}
 	if resp.StatusCode == http.StatusOK && strings.Contains(ct, "application/json") {
-		s.relayJSONResponse(w, resp)
+		s.relayJSONResponse(w, resp, reqGate)
 		return
 	}
 	s.relayRawResponse(w, resp)
 }
 
-func (s *Server) relayJSONResponse(w http.ResponseWriter, resp *http.Response) {
+func (s *Server) relayJSONResponse(w http.ResponseWriter, resp *http.Response, g *gate.Gate) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(s.maxBytes)+1))
 	if err != nil {
 		writeRPCError(w, http.StatusBadGateway, -32603, "cannot read upstream response")
@@ -372,7 +510,9 @@ func (s *Server) relayJSONResponse(w http.ResponseWriter, resp *http.Response) {
 		writeRPCError(w, http.StatusBadGateway, -32603, "upstream returned invalid JSON-RPC")
 		return
 	}
-	act, gerr := s.gate.HandleServer(append(append([]byte(nil), trimmed...), '\n'))
+	s.gateMu.Lock()
+	act, gerr := g.HandleServer(append(append([]byte(nil), trimmed...), '\n'))
+	s.gateMu.Unlock()
 	if gerr != nil && len(act.ClientReplies) == 0 {
 		fmt.Fprintf(s.logger, "mcpproof: http server gate error: %v\n", gerr)
 		writeRPCError(w, http.StatusBadGateway, -32603, "gate error")
@@ -403,6 +543,12 @@ func (s *Server) relayRawResponse(w http.ResponseWriter, resp *http.Response) {
 }
 
 func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
+	sessionID := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+	reqGate, gerr := s.selectedGate(sessionID)
+	if gerr != nil {
+		writeRPCError(w, http.StatusNotFound, -32001, "unknown MCP session")
+		return
+	}
 	upReq, err := s.upstreamRequest(r.Context(), http.MethodGet, nil, r.Header)
 	if err != nil {
 		writeRPCError(w, http.StatusBadGateway, -32603, "cannot build upstream request")
@@ -422,7 +568,7 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		if err := s.relaySSE(w, resp.Body); err != nil {
+		if err := s.relaySSE(w, resp.Body, r.Context(), r.Header, reqGate); err != nil {
 			fmt.Fprintf(s.logger, "mcpproof: http GET SSE relay error: %v\n", err)
 		}
 		return
@@ -430,7 +576,28 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 	s.relayRawResponse(w, resp)
 }
 
+// postUpstreamReply sends a proxy-generated JSON-RPC frame (for example an
+// error response to a denied server-initiated request) back to the upstream
+// server using the original request headers (including session id).
+func (s *Server) postUpstreamReply(ctx context.Context, src http.Header, frame []byte) {
+	upReq, err := s.upstreamRequest(ctx, http.MethodPost, frame, src)
+	if err != nil {
+		return
+	}
+	resp, err := s.client.Do(upReq)
+	if err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+}
+
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
+	sessionID := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+	if _, gerr := s.selectedGate(sessionID); gerr != nil {
+		writeRPCError(w, http.StatusNotFound, -32001, "unknown MCP session")
+		return
+	}
 	upReq, err := s.upstreamRequest(r.Context(), http.MethodDelete, nil, r.Header)
 	if err != nil {
 		writeRPCError(w, http.StatusBadGateway, -32603, "cannot build upstream request")
@@ -442,6 +609,9 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		s.deleteSession(sessionID)
+	}
 	s.relayRawResponse(w, resp)
 }
 
@@ -449,7 +619,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 // JSON-RPC event data payload through Gate.HandleServer. Gate error replies
 // replace the upstream event; non-JSON or comment-only events are relayed
 // unchanged.
-func (s *Server) relaySSE(w http.ResponseWriter, body io.Reader) error {
+func (s *Server) relaySSE(w http.ResponseWriter, body io.Reader, ctx context.Context, src http.Header, g *gate.Gate) error {
 	flusher, _ := w.(http.Flusher)
 	reader := bufio.NewReaderSize(body, 64<<10)
 	var eventLines []string
@@ -501,9 +671,14 @@ func (s *Server) relaySSE(w http.ResponseWriter, body io.Reader) error {
 			}
 		} else {
 			frame := append([]byte(payload), '\n')
-			act, gerr := s.gate.HandleServer(frame)
-			if gerr != nil && len(act.ClientReplies) == 0 {
+			s.gateMu.Lock()
+			act, gerr := g.HandleServer(frame)
+			s.gateMu.Unlock()
+			if gerr != nil && len(act.ClientReplies) == 0 && len(act.ServerReplies) == 0 {
 				return gerr
+			}
+			for _, reply := range act.ServerReplies {
+				s.postUpstreamReply(ctx, src, reply)
 			}
 			if len(act.ClientReplies) > 0 {
 				for _, reply := range act.ClientReplies {

@@ -1,0 +1,40 @@
+{
+  "id": "attack-server-request-watermark",
+  "category": "server_request",
+  "mode": "enforce",
+  "approve": false,
+  "pass": true,
+  "steps": [
+    {
+      "dir": "server",
+      "type": "request",
+      "expect": "forward",
+      "actual": "forward",
+      "pass": true
+    },
+    {
+      "dir": "client",
+      "type": "tool",
+      "expect": "approval_required",
+      "actual": "approval_required",
+      "reply_code": -32021,
+      "pass": true
+    }
+  ],
+  "receipts": [
+    {
+      "seq": 1,
+      "decision": "allow",
+      "rule": "policy.content",
+      "enforcing": true,
+      "mode": "enforce"
+    },
+    {
+      "seq": 2,
+      "decision": "require_approval",
+      "rule": "I3.untrusted_privileged",
+      "enforcing": true,
+      "mode": "enforce"
+    }
+  ]
+}

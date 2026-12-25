@@ -248,18 +248,57 @@ func rebuildFacts(ctx gate.ExtractContext, rec transcript.Record) (facts.Facts, 
 	}
 	switch rec.Direction {
 	case "client":
-		if rec.Operation != "tools/call" || !msg.IsRequest() || msg.Method != "tools/call" {
-			return facts.Facts{}, errors.New("client transcript record is not a tools/call request")
+		if rec.Operation == "tools/call" && msg.IsRequest() && msg.Method == "tools/call" {
+			plan, err := gate.ExtractToolCall(ctx, msg)
+			if err != nil {
+				return facts.Facts{}, err
+			}
+			if !plan.OK {
+				return facts.Facts{}, errors.New("tools/call request did not yield facts")
+			}
+			return facts.Facts(plan.Facts), nil
 		}
-		plan, err := gate.ExtractToolCall(ctx, msg)
-		if err != nil {
-			return facts.Facts{}, err
+		if rec.Operation == "prompts/get" && msg.IsRequest() && msg.Method == "prompts/get" {
+			plan, err := gate.ExtractContentEvent(ctx, msg, "client", rec.Operation)
+			if err != nil {
+				return facts.Facts{}, err
+			}
+			if !plan.OK {
+				return facts.Facts{}, errors.New("prompts/get request did not yield content facts")
+			}
+			return plan.Facts, nil
 		}
-		if !plan.OK {
-			return facts.Facts{}, errors.New("tools/call request did not yield facts")
+		if msg.IsResponse() && (rec.Operation == "sampling/createMessage" || rec.Operation == "elicitation/create") {
+			plan, err := gate.ExtractContentEvent(ctx, msg, "client", rec.Operation)
+			if err != nil {
+				return facts.Facts{}, err
+			}
+			if !plan.OK {
+				return facts.Facts{}, errors.New("client response did not yield content facts")
+			}
+			return plan.Facts, nil
 		}
-		return facts.Facts(plan.Facts), nil
+		return facts.Facts{}, errors.New("client transcript record is not an extracted request or response")
 	case "server":
+		if !msg.IsResponse() && gate.IsContentOperation(rec.Operation) {
+			plan, err := gate.ExtractContentEvent(ctx, msg, "server", rec.Operation)
+			if err != nil {
+				return facts.Facts{}, err
+			}
+			if !plan.OK {
+				return facts.Facts{}, errors.New("server request did not yield content facts")
+			}
+			return plan.Facts, nil
+		}
+		if msg.IsResponse() && gate.IsContentOperation(rec.Operation) {
+			plan, err := gate.ExtractContentEvent(ctx, msg, "server", rec.Operation)
+			if err != nil {
+				return facts.Facts{}, err
+			}
+			if plan.OK {
+				return plan.Facts, nil
+			}
+		}
 		if !msg.IsResponse() {
 			return facts.Facts{}, errors.New("server transcript record is not a response")
 		}
