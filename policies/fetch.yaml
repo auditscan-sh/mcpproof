@@ -1,0 +1,30 @@
+# Starter policy: fetch/HTTP MCP server (edit allow_hosts before use)
+schema: mcpproof/policy/v1
+policy_version: 1
+name: starter-fetch
+defaults:
+  decision: deny
+  on_error: deny
+  on_ledger_failure: deny
+egress:
+  allow_hosts: ["example.com", "*.example.com"]
+  deny_private_ranges: true
+  deny_link_previews: true
+  deny_shell_redirects: true
+secrets:
+  registry_id: local
+  registry_digest: auto
+  value_ref_mode: opaque_id
+tools:
+  fetch: {effect: net, privileged: true, require_approval_when_untrusted: true}
+approvals:
+  scope: call
+  default_ttl_seconds: 300
+  require_local_method: "tty:local-user"
+rules:
+  - id: deny-unknown-tool
+    when: 'facts.tool_name != "fetch"'
+    decision: deny
+    reason: only the fetch tool is enabled in this starter profile
+# No allow rule for fetch: the tool table and I3/I4 checks remain authoritative,
+# so a privileged fetch after untrusted content still requires approval.

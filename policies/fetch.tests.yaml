@@ -1,0 +1,32 @@
+cases:
+  - name: allow fetch
+    facts:
+      tool_name: fetch
+      egress_extractions:
+        - { host: example.com, scheme: https, source_field: arguments.url, kind: url }
+    expect:
+      decision: allow
+      matched_rules: ["policy.tool"]
+  - name: require approval for fetch after untrusted content
+    facts:
+      tool_name: fetch
+      trust: tool_output
+      egress_extractions:
+        - { host: example.com, scheme: https, source_field: arguments.url, kind: url }
+    expect:
+      decision: require_approval
+      matched_rules: ["I3.untrusted_privileged"]
+  - name: deny fetch egress outside allowlist
+    facts:
+      tool_name: fetch
+      egress_extractions:
+        - { host: evil.test, scheme: https, source_field: arguments.url, kind: url }
+    expect:
+      decision: deny
+      matched_rules: ["I4.egress_allowlist"]
+  - name: deny other tool
+    facts:
+      tool_name: shell
+    expect:
+      decision: deny
+      matched_rules: ["deny-unknown-tool"]

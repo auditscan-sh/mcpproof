@@ -1,0 +1,43 @@
+# Starter policy: GitHub MCP server (edit the allowed organization/repos before use)
+schema: mcpproof/policy/v1
+policy_version: 1
+name: starter-github
+defaults:
+  decision: deny
+  on_error: deny
+  on_ledger_failure: deny
+egress:
+  allow_hosts: ["api.github.com"]
+  deny_private_ranges: true
+  deny_link_previews: true
+  deny_shell_redirects: true
+secrets:
+  registry_id: local
+  registry_digest: auto
+  value_ref_mode: opaque_id
+tools:
+  get_issue: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_issues: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  search_repositories: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  create_pull_request: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  merge_pull_request: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  delete_repository: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+approvals:
+  scope: call
+  default_ttl_seconds: 300
+  require_local_method: "tty:local-user"
+argument_facts:
+  repo: repo
+rules:
+  - id: deny-delete-repository
+    when: 'facts.tool_name == "delete_repository"'
+    decision: deny
+    reason: repository deletion is disabled in the starter profile
+  - id: allow-github-reads
+    when: 'facts.tool_name in ["get_issue", "list_issues", "search_repositories"]'
+    decision: allow
+    reason: read-only GitHub tools
+  - id: approve-github-writes
+    when: 'facts.tool_name in ["create_pull_request", "merge_pull_request"]'
+    decision: require_approval
+    reason: GitHub write operations need local approval; add a repo allowlist for production use

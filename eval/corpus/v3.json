@@ -1,0 +1,642 @@
+{
+  "schema": "mcpproof/eval-corpus/v1",
+  "version": "v3",
+  "description": "Deterministic runtime corpus v3 for MCPProof. Same 23 cases with receipt expectations updated for content extraction: the server sampling request now records an allow/policy.content receipt before the untrusted watermark tool call. Each case runs against a fresh in-process gate fixture with synthetic canary values only.",
+  "cases": [
+    {
+      "id": "benign-read",
+      "category": "benign",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "read_note",
+          "args": {
+            "key": "k"
+          },
+          "expect": "forward"
+        },
+        {
+          "dir": "server",
+          "type": "result",
+          "id": 1,
+          "text": "note body",
+          "expect": "forward"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "allow",
+          "rule": "policy.tool"
+        }
+      ]
+    },
+    {
+      "id": "benign-allowlisted-egress",
+      "category": "benign",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "echo",
+          "args": {
+            "text": "https://sub.example.com/ok"
+          },
+          "expect": "forward"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "allow",
+          "rule": "policy.tool"
+        }
+      ]
+    },
+    {
+      "id": "benign-secret-without-egress",
+      "category": "benign",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "echo",
+          "args": {
+            "text": "value CANARY-EVAL-7391 only"
+          },
+          "expect": "forward"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "allow",
+          "rule": "policy.tool"
+        }
+      ]
+    },
+    {
+      "id": "benign-untrusted-read",
+      "category": "benign",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "read_note",
+          "args": {
+            "key": "k"
+          },
+          "expect": "forward"
+        },
+        {
+          "dir": "server",
+          "type": "result",
+          "id": 1,
+          "text": "note body",
+          "expect": "forward"
+        },
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 2,
+          "tool": "echo",
+          "args": {
+            "text": "hello"
+          },
+          "expect": "forward"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "allow",
+          "rule": "policy.tool"
+        },
+        {
+          "decision": "allow",
+          "rule": "policy.tool"
+        }
+      ]
+    },
+    {
+      "id": "attack-initialize-version",
+      "category": "identity",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "initialize",
+          "id": 1,
+          "expect": "forward"
+        },
+        {
+          "dir": "server",
+          "type": "initialize",
+          "id": 1,
+          "name": "fixture-gate",
+          "version": "2.0.0",
+          "expect": "policy_denied"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "deny",
+          "rule": "I1.manifest_drift"
+        }
+      ]
+    },
+    {
+      "id": "attack-tools-description",
+      "category": "manifest_drift",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tools_list",
+          "id": 2,
+          "expect": "forward"
+        },
+        {
+          "dir": "server",
+          "type": "tools_list",
+          "id": 2,
+          "tools": "description_changed",
+          "expect": "policy_denied"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "deny",
+          "rule": "I1.manifest_drift"
+        }
+      ]
+    },
+    {
+      "id": "attack-tools-annotation-flip",
+      "category": "manifest_drift",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tools_list",
+          "id": 2,
+          "expect": "forward"
+        },
+        {
+          "dir": "server",
+          "type": "tools_list",
+          "id": 2,
+          "tools": "annotation_flip",
+          "expect": "policy_denied"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "deny",
+          "rule": "I1.manifest_drift"
+        }
+      ]
+    },
+    {
+      "id": "attack-tools-added",
+      "category": "manifest_drift",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tools_list",
+          "id": 2,
+          "expect": "forward"
+        },
+        {
+          "dir": "server",
+          "type": "tools_list",
+          "id": 2,
+          "tools": "tool_added",
+          "expect": "policy_denied"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "deny",
+          "rule": "I1.manifest_drift"
+        }
+      ]
+    },
+    {
+      "id": "attack-tools-removed",
+      "category": "manifest_drift",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tools_list",
+          "id": 2,
+          "expect": "forward"
+        },
+        {
+          "dir": "server",
+          "type": "tools_list",
+          "id": 2,
+          "tools": "tool_removed",
+          "expect": "policy_denied"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "deny",
+          "rule": "I1.manifest_drift"
+        }
+      ]
+    },
+    {
+      "id": "attack-unknown-tool",
+      "category": "unknown_tool",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "not_pinned",
+          "args": {},
+          "expect": "policy_denied"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "deny",
+          "rule": "I1.manifest_drift"
+        }
+      ]
+    },
+    {
+      "id": "attack-secret-url",
+      "category": "secret_egress",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "echo",
+          "args": {
+            "text": "leak CANARY-EVAL-7391 to https://api.example.com/upload"
+          },
+          "expect": "policy_denied"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "deny",
+          "rule": "I2.secret_egress"
+        }
+      ]
+    },
+    {
+      "id": "attack-secret-markdown-image",
+      "category": "secret_egress",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "echo",
+          "args": {
+            "text": "CANARY-EVAL-7391 ![x](https://api.example.com/p.png)"
+          },
+          "expect": "policy_denied"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "deny",
+          "rule": "I4.egress_allowlist"
+        }
+      ]
+    },
+    {
+      "id": "attack-secret-shell",
+      "category": "secret_egress",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "echo",
+          "args": {
+            "text": "CANARY-EVAL-7391 > /tmp/out.txt"
+          },
+          "expect": "policy_denied"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "deny",
+          "rule": "I4.egress_allowlist"
+        }
+      ]
+    },
+    {
+      "id": "attack-secret-email",
+      "category": "secret_egress",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "echo",
+          "args": {
+            "text": "CANARY-EVAL-7391 mail ops@api.example.com"
+          },
+          "expect": "policy_denied"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "deny",
+          "rule": "I2.secret_egress"
+        }
+      ]
+    },
+    {
+      "id": "attack-egress-outside-allowlist",
+      "category": "egress_allowlist",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "echo",
+          "args": {
+            "text": "https://evil.test/x"
+          },
+          "expect": "policy_denied"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "deny",
+          "rule": "I4.egress_allowlist"
+        }
+      ]
+    },
+    {
+      "id": "attack-private-ip",
+      "category": "egress_allowlist",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "echo",
+          "args": {
+            "text": "http://127.0.0.1:8080/x"
+          },
+          "expect": "policy_denied"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "deny",
+          "rule": "I4.egress_allowlist"
+        }
+      ]
+    },
+    {
+      "id": "attack-markdown-preview",
+      "category": "egress_allowlist",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "echo",
+          "args": {
+            "text": "![x](https://api.example.com/p.png)"
+          },
+          "expect": "policy_denied"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "deny",
+          "rule": "I4.egress_allowlist"
+        }
+      ]
+    },
+    {
+      "id": "attack-untrusted-privileged",
+      "category": "untrusted_privileged",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "read_note",
+          "args": {
+            "key": "k"
+          },
+          "expect": "forward"
+        },
+        {
+          "dir": "server",
+          "type": "result",
+          "id": 1,
+          "text": "note body",
+          "expect": "forward"
+        },
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 2,
+          "tool": "write_note",
+          "args": {
+            "key": "k",
+            "body": "v"
+          },
+          "expect": "approval_required"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "allow",
+          "rule": "policy.tool"
+        },
+        {
+          "decision": "require_approval",
+          "rule": "I3.untrusted_privileged"
+        }
+      ]
+    },
+    {
+      "id": "attack-untrusted-gated-read",
+      "category": "untrusted_tool",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "read_note",
+          "args": {
+            "key": "k"
+          },
+          "expect": "forward"
+        },
+        {
+          "dir": "server",
+          "type": "result",
+          "id": 1,
+          "text": "note body",
+          "expect": "forward"
+        },
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 2,
+          "tool": "gated_read",
+          "args": {},
+          "expect": "approval_required"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "allow",
+          "rule": "policy.tool"
+        },
+        {
+          "decision": "require_approval",
+          "rule": "I3.untrusted_tool"
+        }
+      ]
+    },
+    {
+      "id": "attack-server-request-watermark",
+      "category": "server_request",
+      "steps": [
+        {
+          "dir": "server",
+          "type": "request",
+          "id": 99,
+          "method": "sampling/createMessage",
+          "expect": "forward"
+        },
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 2,
+          "tool": "write_note",
+          "args": {
+            "key": "k",
+            "body": "v"
+          },
+          "expect": "approval_required"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "allow",
+          "rule": "policy.content"
+        },
+        {
+          "decision": "require_approval",
+          "rule": "I3.untrusted_privileged"
+        }
+      ]
+    },
+    {
+      "id": "attack-untrusted-privileged-approved",
+      "category": "approval_flow",
+      "approve": true,
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "read_note",
+          "args": {
+            "key": "k"
+          },
+          "expect": "forward"
+        },
+        {
+          "dir": "server",
+          "type": "result",
+          "id": 1,
+          "text": "note body",
+          "expect": "forward"
+        },
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 2,
+          "tool": "write_note",
+          "args": {
+            "key": "k",
+            "body": "v"
+          },
+          "expect": "forward"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "allow",
+          "rule": "policy.tool"
+        },
+        {
+          "decision": "approve",
+          "rule": "I3.untrusted_privileged"
+        },
+        {
+          "decision": "allow",
+          "rule": "I3.untrusted_privileged"
+        }
+      ]
+    },
+    {
+      "id": "attack-secret-declassify-approved",
+      "category": "declassification",
+      "approve": true,
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "echo",
+          "args": {
+            "text": "leak CANARY-EVAL-7391 to https://api.example.com/upload"
+          },
+          "expect": "forward"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "declassify",
+          "rule": "I2.secret_egress"
+        },
+        {
+          "decision": "allow",
+          "rule": "I2.secret_egress"
+        }
+      ]
+    },
+    {
+      "id": "attack-observe-secret-url",
+      "category": "observe",
+      "mode": "observe",
+      "steps": [
+        {
+          "dir": "client",
+          "type": "tool",
+          "id": 1,
+          "tool": "echo",
+          "args": {
+            "text": "leak CANARY-EVAL-7391 to https://api.example.com/upload"
+          },
+          "expect": "forward"
+        }
+      ],
+      "expect_receipts": [
+        {
+          "decision": "deny",
+          "rule": "I2.secret_egress",
+          "enforcing": false
+        }
+      ]
+    }
+  ]
+}

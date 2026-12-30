@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mcpproof/agentwire/v1",
+  "title": "MCPProof AgentWire normalized event v1",
+  "description": "Typed, content-addressed normalized form of one JSON-RPC 2.0 message mediated by the proxy. Raw bytes are pinned by raw_sha256 and raw_size; message preserves the parsed wire object; projection carries the policy-facing view.",
+  "$comment": "Unknown fields are preserved at the event, message, and projection levels so newer MCP fields survive normalization. Required fields stay strict.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kind",
+    "direction",
+    "transport",
+    "session_id",
+    "seq",
+    "event_id",
+    "timestamp_ms",
+    "jsonrpc_id",
+    "raw_sha256",
+    "raw_size",
+    "message",
+    "projection"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "const": "mcpproof/agentwire/v1"
+    },
+    "kind": {
+      "description": "Role of the message in the JSON-RPC exchange.",
+      "enum": [
+        "request",
+        "response",
+        "notification",
+        "server_request",
+        "server_response"
+      ]
+    },
+    "direction": {
+      "description": "Direction of travel relative to the proxy.",
+      "enum": [
+        "client_to_server",
+        "server_to_client"
+      ]
+    },
+    "transport": {
+      "enum": [
+        "stdio",
+        "http_streamable"
+      ]
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "seq": {
+      "description": "Monotonic per-session event sequence, starting at 0.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "event_id": {
+      "type": "string",
+      "pattern": "^aw_[0-9a-f]{16,64}$"
+    },
+    "timestamp_ms": {
+      "description": "Recorded clock fact in Unix epoch milliseconds. Consumers must not re-derive or compare it against a live clock.",
+      "type": "integer"
+    },
+    "method": {
+      "description": "JSON-RPC method for requests, notifications, and server requests. Absent for responses when the wire message carries none.",
+      "type": "string",
+      "minLength": 1
+    },
+    "jsonrpc_id": {
+      "description": "JSON-RPC id as seen on the wire. Null for notifications.",
+      "type": [
+        "string",
+        "integer",
+        "null"
+      ]
+    },
+    "raw_sha256": {
+      "description": "SHA-256 of the raw wire bytes, lowercase hex.",
+      "$ref": "#/$defs/sha256Raw"
+    },
+    "raw_size": {
+      "description": "Length of the raw wire bytes.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "message": {
+      "description": "Parsed JSON-RPC 2.0 message as received, without normalization.",
+      "type": "object",
+      "required": [
+        "jsonrpc"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        }
+      }
+    },
+    "projection": {
+      "description": "Typed policy-facing projection. Normalized facts only; no policy decisions.",
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "method": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tool_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "arguments": {
+          "description": "Tool arguments as sent on the wire.",
+          "type": "object"
+        },
+        "result": {
+          "type": "object"
+        },
+        "error": {
+          "type": "object"
+        },
+        "params_meta": {
+          "description": "Non-payload params such as protocol version or progress token.",
+          "type": "object"
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "trust": {
+              "description": "Trust class assigned from origin of the data.",
+              "enum": [
+                "system",
+                "user",
+                "tool_output",
+                "external_content"
+              ]
+            },
+            "sensitivity": {
+              "description": "Registered value references observed in the payload.",
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^vref_[0-9a-f]{12,64}$"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "request",
+              "notification",
+              "server_request"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "method"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "notification"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "jsonrpc_id": {
+            "const": null
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "sha256Raw": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

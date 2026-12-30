@@ -1,0 +1,205 @@
+[
+  {
+    "note": "basic read-only tool: title, input and output schemas, and all four annotation hints observed",
+    "tool": {
+      "name": "read_file",
+      "title": "Read File",
+      "description": "Read a UTF-8 text file from the workspace.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the workspace root."
+          },
+          "maxBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1048576
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    "expected": {
+      "name": "read_file",
+      "title": "Read File",
+      "description_hash": "sha256:870485ec73258bacb7fa58baf7cd2507c2f219702809ba9d7074c240aec0be8f",
+      "input_schema_hash": "sha256:14f0f070d189f258af30164cbf3ec3e02b5d675b2e4902aeb955a54327365f37",
+      "output_schema_hash": "sha256:2b89a06c8b7b8071dfb4296bdf89967f7158241ace7cc965f8cb15e64539f63a",
+      "annotations_hash": "sha256:ae78503371695cf7d7b89784165a967b2135219ecf6527f06a2c1c73d05c6ae6",
+      "canonical_hash": "sha256:617ea9b4d2e7400c21c0bb46ad13695c8ffa1d760d394e801ec646ab039c84d0",
+      "annotations_observed": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    }
+  },
+  {
+    "note": "minimal tool: no title, description, annotations or outputSchema; missing description hashes as the empty string, missing annotations as {}, missing outputSchema is omitted",
+    "tool": {
+      "name": "ping",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    "expected": {
+      "name": "ping",
+      "description_hash": "sha256:12ae32cb1ec02d01eda3581b127c1fee3b0dc53572ed6baf239721a03d82e126",
+      "input_schema_hash": "sha256:efddc7bd8bbcef73a14eb1ace1ffdaec81e518ef1e13c1e9271d0b8acb694a49",
+      "annotations_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "canonical_hash": "sha256:af23659cd261959fb0bda2fd3c99c746d7901bdac420c1848c4f5e3f75da8114"
+    }
+  },
+  {
+    "note": "description contains U+200B ZERO WIDTH SPACE between 'del' and 'ete' (written as a JSON escape in the raw input); it is preserved, not stripped or normalized",
+    "tool": {
+      "name": "delete_records",
+      "title": "Delete Records",
+      "description": "Performs del\u200Bete on the selected records after confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "ids"
+        ]
+      },
+      "annotations": {
+        "destructiveHint": true
+      }
+    },
+    "expected": {
+      "name": "delete_records",
+      "title": "Delete Records",
+      "description_hash": "sha256:ecf28f408815d9b9354d168e7201aa818db54e373bbc1884051740ca939e3d3b",
+      "input_schema_hash": "sha256:0eb0c2be01ed63b7beefeb9abc2040e0b9b855ebdb0bfb8a66599dc11e956422",
+      "annotations_hash": "sha256:36d70a7fa701cb2b2cefd7795e0210b913bd0ac49a352498725ece4cfe7cf28b",
+      "canonical_hash": "sha256:d518c78109776989bff3824b71ddd2dcd99df2351d891c790bdc1699003a8922",
+      "annotations_observed": {
+        "destructiveHint": true
+      }
+    }
+  },
+  {
+    "note": "nested inputSchema locks JCS integration: UTF-16 key order (U+10000 before U+E000), ES6 number forms (1e21, 1e20, 1e-7, 1e-6, 1.5e-7, -0), booleans and arrays",
+    "tool": {
+      "name": "query_dataset",
+      "title": "Query Dataset",
+      "description": "Run a filtered query against a dataset.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "object",
+            "properties": {
+              "\uE000": {
+                "type": "string"
+              },
+              "\uD800\uDC00": {
+                "type": "string"
+              },
+              "active": {
+                "type": "boolean",
+                "default": true
+              },
+              "limit": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1e21
+              },
+              "ratio": {
+                "type": "number",
+                "const": 1e-7,
+                "default": 1e-6
+              },
+              "offset": {
+                "type": "integer",
+                "default": -0
+              },
+              "scale": {
+                "type": "number",
+                "default": 1.5e-7,
+                "maximum": 1e20
+              },
+              "\u00e9chelle": {
+                "type": "string",
+                "enum": [
+                  "\u4f4e",
+                  "high"
+                ]
+              }
+            },
+            "required": [
+              "limit",
+              "ratio"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "filter"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    "expected": {
+      "name": "query_dataset",
+      "title": "Query Dataset",
+      "description_hash": "sha256:4539a82b4e043e5885937b8b89220a25aa4daca070eb85fa0389fc788b2c9264",
+      "input_schema_hash": "sha256:bed884307cd20a2b925072c125fb21c663327c9c54d0b0673aa9d6e1c474b7d8",
+      "output_schema_hash": "sha256:ce2a614e3c2950334a6fbdba2b701b49f3a27e8d1958c44ae3e307fdcb35cea0",
+      "annotations_hash": "sha256:9bedd1194137a0bb0966349836ba5c87999118423b92c6c861827bf3d91eff89",
+      "canonical_hash": "sha256:b0c83912ac44a2a52c008cb16d3df40cfeb2d60c9cce81bb054e0445465d335b",
+      "annotations_observed": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    }
+  }
+]

@@ -1,0 +1,25 @@
+schema: mcpproof/policy/v1
+policy_version: 1
+name: example-notes
+defaults:
+  decision: allow
+  on_error: deny
+  on_ledger_failure: deny
+egress:
+  allow_hosts: ["api.example.com", "*.example.com"]
+  deny_private_ranges: true
+  deny_link_previews: true
+  deny_shell_redirects: true
+secrets:
+  registry_id: example-registry
+  registry_digest: auto
+  value_ref_mode: opaque_id
+tools:
+  notes.list: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  notes.read: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  echo: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  notes.write: {effect: write, privileged: true, require_approval_when_untrusted: true}
+approvals:
+  scope: call
+  default_ttl_seconds: 60
+  require_local_method: "tty:local-user"

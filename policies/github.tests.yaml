@@ -1,0 +1,28 @@
+cases:
+  - name: allow issue read
+    facts:
+      tool_name: get_issue
+      argument_facts: { repo: acme/app }
+    expect:
+      decision: allow
+      matched_rules: ["allow-github-reads"]
+  - name: approve pull request
+    facts:
+      tool_name: create_pull_request
+      argument_facts: { repo: acme/app }
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-github-writes"]
+  - name: deny repository delete
+    facts:
+      tool_name: delete_repository
+      argument_facts: { repo: acme/app }
+    expect:
+      decision: deny
+      matched_rules: ["deny-delete-repository"]
+  - name: deny unknown tool
+    facts:
+      tool_name: move_issue
+    expect:
+      decision: deny
+      matched_rules: ["policy.default"]

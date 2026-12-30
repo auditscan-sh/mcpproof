@@ -1,0 +1,10 @@
+.git
+.github
+assets
+docs
+fixtures
+schemas
+scripts
+*.md
+*.gif
+*.lock

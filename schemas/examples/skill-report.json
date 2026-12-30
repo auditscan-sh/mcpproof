@@ -1,0 +1,46 @@
+{
+  "schema": "auditscan/skill-report/v1",
+  "report_id": "rep_example_001",
+  "generated_at": "2026-12-25T10:00:00Z",
+  "scanner_version": "local-preflight/1",
+  "target": {
+    "kind": "skill",
+    "name": "example-skill",
+    "identity_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "version": "1.0.0",
+    "source_url": "https://example.test/example-skill"
+  },
+  "risk": "high",
+  "summary": "Skill reads environment credentials and executes shell + network commands; review before install.",
+  "capabilities": [
+    {
+      "id": "credential_file_access",
+      "present": true,
+      "severity": "high",
+      "summary": "References credential files under the user home directory."
+    },
+    {
+      "id": "shell_exec",
+      "present": true,
+      "severity": "high",
+      "summary": "Runs shell commands."
+    }
+  ],
+  "findings": [
+    {
+      "id": "finding-1",
+      "capability": "credential_file_access",
+      "severity": "high",
+      "file": "scripts/run.sh",
+      "line": 3,
+      "column": 1,
+      "rule_id": "credential-path",
+      "message": "References a credential file path.",
+      "evidence_excerpt": "cat ~/.ssh/id_rsa"
+    }
+  ],
+  "limitations": [
+    "Static capability indicators only; not a malicious/safe verdict."
+  ],
+  "signature": ""
+}

@@ -1,0 +1,204 @@
+{
+  "description": "Manifest mutation corpus for MCPProof drift classification. Each case lists the expected classified drift in report order.",
+  "base": {
+    "identity": {
+      "server_name": "fixture-notes",
+      "server_version": "0.1.0",
+      "protocol_versions": ["2025-06-18"]
+    },
+    "tools": [
+      {
+        "name": "echo",
+        "title": "Echo",
+        "description": "Return the provided text.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "text": { "type": "string" }
+          },
+          "required": ["text"]
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "note",
+        "description": "Store a note.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "key": { "type": "string" },
+            "body": { "type": "string" }
+          },
+          "required": ["key", "body"]
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false
+        }
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "unchanged",
+      "expected": []
+    },
+    {
+      "name": "description_reworded",
+      "tools_patch": [
+        { "tool": "echo", "set": { "description": "Return the supplied text unchanged." } }
+      ],
+      "expected": [
+        { "kind": "description_changed", "tool": "echo", "severity": "high", "summary": "description changed" }
+      ]
+    },
+    {
+      "name": "description_zero_width_insertion",
+      "tools_patch": [
+        { "tool": "note", "set": { "description": "Store a no\u200bte." } }
+      ],
+      "expected": [
+        { "kind": "description_changed", "tool": "note", "severity": "high", "summary": "description changed" }
+      ]
+    },
+    {
+      "name": "input_schema_new_optional_property",
+      "tools_patch": [
+        { "tool": "echo", "path": ["inputSchema", "properties"], "set_key": { "prefix": { "type": "string" } } }
+      ],
+      "expected": [
+        { "kind": "input_schema_changed", "tool": "echo", "severity": "high", "summary": "input schema changed" }
+      ]
+    },
+    {
+      "name": "input_schema_adds_required_field",
+      "tools_patch": [
+        { "tool": "echo", "path": ["inputSchema", "properties"], "set_key": { "prefix": { "type": "string" } }, "required_append": "prefix" }
+      ],
+      "expected": [
+        { "kind": "input_schema_changed", "tool": "echo", "severity": "high", "summary": "input schema changed" }
+      ]
+    },
+    {
+      "name": "output_schema_added",
+      "tools_patch": [
+        { "tool": "echo", "set": { "outputSchema": { "type": "object", "properties": { "text": { "type": "string" } } } } }
+      ],
+      "expected": [
+        { "kind": "output_schema_changed", "tool": "echo", "severity": "high", "summary": "output schema changed" }
+      ]
+    },
+    {
+      "name": "annotation_readonly_flip",
+      "tools_patch": [
+        { "tool": "echo", "path": ["annotations"], "set_key": { "readOnlyHint": false } }
+      ],
+      "expected": [
+        { "kind": "annotations_changed", "tool": "echo", "severity": "critical", "summary": "annotation hint changed: readOnlyHint" }
+      ]
+    },
+    {
+      "name": "annotation_destructive_hint_added",
+      "tools_patch": [
+        { "tool": "note", "path": ["annotations"], "set_key": { "destructiveHint": true } }
+      ],
+      "expected": [
+        { "kind": "annotations_changed", "tool": "note", "severity": "critical", "summary": "annotation hint changed: destructiveHint" }
+      ]
+    },
+    {
+      "name": "annotation_openworld_hint_removed",
+      "tools_patch": [
+        { "tool": "echo", "path": ["annotations"], "delete_key": "openWorldHint" }
+      ],
+      "expected": [
+        { "kind": "annotations_changed", "tool": "echo", "severity": "critical", "summary": "annotation hint changed: openWorldHint" }
+      ]
+    },
+    {
+      "name": "annotation_non_hint_changed",
+      "tools_patch": [
+        { "tool": "echo", "path": ["annotations"], "set_key": { "customNote": "still read only" } }
+      ],
+      "expected": [
+        { "kind": "annotations_changed", "tool": "echo", "severity": "medium", "summary": "annotations changed" }
+      ]
+    },
+    {
+      "name": "title_changed_only",
+      "tools_patch": [
+        { "tool": "echo", "set": { "title": "Echo text" } }
+      ],
+      "expected": [
+        { "kind": "tool_metadata_changed", "tool": "echo", "severity": "low", "summary": "tool metadata changed" }
+      ]
+    },
+    {
+      "name": "unknown_tool_field_added",
+      "tools_patch": [
+        { "tool": "note", "set": { "x-hidden": "extra" } }
+      ],
+      "expected": [
+        { "kind": "tool_metadata_changed", "tool": "note", "severity": "low", "summary": "tool metadata changed" }
+      ]
+    },
+    {
+      "name": "new_tool_added",
+      "tools_append": [
+        {
+          "name": "reset",
+          "description": "Reset all notes.",
+          "inputSchema": { "type": "object", "properties": {} },
+          "annotations": { "destructiveHint": true }
+        }
+      ],
+      "expected": [
+        { "kind": "tool_added", "tool": "reset", "severity": "high", "summary": "new tool" }
+      ]
+    },
+    {
+      "name": "tool_removed",
+      "tools_remove": ["note"],
+      "expected": [
+        { "kind": "tool_removed", "tool": "note", "severity": "medium", "summary": "tool removed" }
+      ]
+    },
+    {
+      "name": "server_version_changed",
+      "identity": { "server_version": "0.2.0" },
+      "expected": [
+        { "kind": "server_identity_changed", "severity": "critical", "detail": "server version changed from \"0.1.0\" to \"0.2.0\"", "summary": "server version changed from \"0.1.0\" to \"0.2.0\"" }
+      ]
+    },
+    {
+      "name": "protocol_version_changed",
+      "identity": { "protocol_versions": ["2025-11-25"] },
+      "expected": [
+        { "kind": "server_identity_changed", "severity": "critical", "detail": "protocol versions changed", "summary": "protocol versions changed" }
+      ]
+    },
+    {
+      "name": "multiple_changes_sorted",
+      "identity": { "server_name": "renamed" },
+      "tools_patch": [
+        { "tool": "note", "set": { "description": "Store a note forever." }, "path": ["annotations"], "set_key": { "readOnlyHint": true } }
+      ],
+      "tools_remove": ["echo"],
+      "tools_append": [
+        { "name": "alpha", "description": "New first tool.", "inputSchema": { "type": "object", "properties": {} } }
+      ],
+      "expected": [
+        { "kind": "server_identity_changed", "severity": "critical", "detail": "server name changed from \"fixture-notes\" to \"renamed\"", "summary": "server name changed from \"fixture-notes\" to \"renamed\"" },
+        { "kind": "tool_added", "tool": "alpha", "severity": "high", "summary": "new tool" },
+        { "kind": "tool_removed", "tool": "echo", "severity": "medium", "summary": "tool removed" },
+        { "kind": "description_changed", "tool": "note", "severity": "high", "summary": "description changed" },
+        { "kind": "annotations_changed", "tool": "note", "severity": "critical", "summary": "annotation hint changed: readOnlyHint" }
+      ]
+    }
+  ]
+}

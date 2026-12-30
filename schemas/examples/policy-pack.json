@@ -1,0 +1,36 @@
+{
+  "schema": "mcpproof/policy-pack/v1",
+  "pack_id": "pack-example-mcp",
+  "version": "1.0.0",
+  "kind": "mcp-policy",
+  "target": {
+    "kind": "mcp-server",
+    "identity_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "server_name": "example-mcp",
+    "tool_names": ["read_file", "write_file"]
+  },
+  "policy": {
+    "schema": "mcpproof/policy/v1",
+    "policy_version": 1,
+    "name": "example-pack-policy",
+    "defaults": {"decision": "deny", "on_error": "deny", "on_ledger_failure": "deny"},
+    "egress": {
+      "allow_hosts": [],
+      "deny_private_ranges": true,
+      "deny_link_previews": true,
+      "deny_shell_redirects": true
+    },
+    "secrets": {"registry_id": "local", "registry_digest": "auto", "value_ref_mode": "opaque_id"},
+    "tools": {
+      "read_file": {"effect": "read", "privileged": false, "require_approval_when_untrusted": false},
+      "write_file": {"effect": "write", "privileged": true, "require_approval_when_untrusted": true}
+    },
+    "approvals": {"scope": "call", "default_ttl_seconds": 300, "require_local_method": "tty:local-user"}
+  },
+  "issued_at": "2026-12-25T00:00:00Z",
+  "expires_at": "2027-01-25T00:00:00Z",
+  "issuer": "auditscan",
+  "key_id": "k_0123456789abcdef",
+  "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+  "limitations": ["review_before_enforcing"]
+}

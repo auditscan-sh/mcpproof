@@ -1,0 +1,11 @@
+{
+  "schema": "mcpproof/registry/v1",
+  "registry_id": "example-registry",
+  "secrets": [
+    {
+      "id": "example-canary",
+      "value": "CANARY-EXAMPLE-0001",
+      "class": "canary"
+    }
+  ]
+}

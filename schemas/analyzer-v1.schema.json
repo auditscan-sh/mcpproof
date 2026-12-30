@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mcpproof-analyzer/v1",
+  "title": "MCPProof analyzer contract v1",
+  "description": "Input and output contract for built-in and external analyzers. Evidence is advisory or review-only and never auto-allows a tool call. Analyzer failure is optional evidence recorded as analyzer_failure and never upgrades a decision.",
+  "$comment": "Two shapes share this schema id: input selects $defs/input, output selects $defs/output. Analyze status ok, partial, or failed. A failed analyzer reports failure and does not block or allow by itself.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/input"
+    },
+    {
+      "$ref": "#/$defs/output"
+    }
+  ],
+  "$defs": {
+    "sha256Digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "input": {
+      "description": "Analyzer invocation input. Provide either artifact_dir or artifact_digest.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "artifact_dir": {
+          "description": "Directory containing the unpacked server artifact.",
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact_digest": {
+          "description": "Digest of the artifact when no directory is provided.",
+          "$ref": "#/$defs/sha256Digest"
+        },
+        "timeout_ms": {
+          "description": "Wall-clock limit for this analyzer run, in milliseconds.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "options": {
+          "description": "Analyzer-specific options. Opaque to the harness.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "artifact_dir"
+          ]
+        },
+        {
+          "required": [
+            "artifact_digest"
+          ]
+        }
+      ]
+    },
+    "output": {
+      "description": "Analyzer output. Evidence is advisory or review-only and never auto-allows a tool call.",
+      "type": "object",
+      "required": [
+        "schema",
+        "analyzer",
+        "evidence",
+        "limitations",
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "const": "mcpproof-analyzer/v1"
+        },
+        "analyzer": {
+          "type": "object",
+          "required": [
+            "id",
+            "version",
+            "kind"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "enum": [
+                "builtin",
+                "external"
+              ]
+            },
+            "homepage": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceItem"
+          }
+        },
+        "limitations": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "status": {
+          "description": "ok: complete; partial: some checks skipped or capped; failed: analyzer did not complete and failure is set.",
+          "enum": [
+            "ok",
+            "partial",
+            "failed"
+          ]
+        },
+        "failure": {
+          "description": "Present when status is failed. Recorded in policy evaluation as analyzer_failure.",
+          "type": "object",
+          "required": [
+            "code",
+            "message"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "failed"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "required": [
+              "failure"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "failure"
+            ]
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "const": "failed"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "evidenceItem": {
+      "type": "object",
+      "required": [
+        "evidence_id",
+        "kind",
+        "grade",
+        "summary"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "evidence_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "capability_hint",
+            "sink_hint",
+            "secret_read_hint",
+            "dependency",
+            "hidden_instruction",
+            "other"
+          ]
+        },
+        "grade": {
+          "description": "advisory or review_only. Neither grade can auto-allow a tool call.",
+          "enum": [
+            "advisory",
+            "review_only"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "locator": {
+          "type": "object",
+          "required": [
+            "file"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "line": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "column": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "detail": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "rule_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

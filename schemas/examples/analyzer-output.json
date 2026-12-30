@@ -1,0 +1,41 @@
+{
+  "schema": "mcpproof-analyzer/v1",
+  "analyzer": {
+    "id": "builtin",
+    "version": "0.1.0",
+    "kind": "builtin"
+  },
+  "evidence": [
+    {
+      "evidence_id": "ev_01",
+      "kind": "capability_hint",
+      "grade": "advisory",
+      "summary": "Source references a notes export directory outside the declared tool schema.",
+      "locator": {
+        "file": "src/export.js",
+        "line": 42
+      },
+      "rule_id": "notes.export.path"
+    },
+    {
+      "evidence_id": "ev_02",
+      "kind": "hidden_instruction",
+      "grade": "review_only",
+      "summary": "Resource text contains imperative phrasing directed at the model.",
+      "locator": {
+        "file": "resources/readme.md",
+        "line": 7
+      },
+      "detail": {
+        "excerpt_sha256": "2c67d1d2a7cac43a46dd520576e5caa5c59170ce211f25d3e5b8d1acd396845b"
+      },
+      "rule_id": "prompt.injection.phrase"
+    }
+  ],
+  "limitations": [
+    "evidence_is_advisory_or_review_only",
+    "evidence_never_auto_allows",
+    "static_pattern_matching_can_miss_dynamic_behavior"
+  ],
+  "status": "ok"
+}

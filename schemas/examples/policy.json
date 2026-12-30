@@ -1,0 +1,95 @@
+{
+  "schema": "mcpproof/policy/v1",
+  "policy_version": 1,
+  "name": "default-deny",
+  "defaults": {
+    "decision": "require_approval",
+    "on_error": "deny",
+    "on_ledger_failure": "deny"
+  },
+  "egress": {
+    "allow_hosts": [
+      "api.example.com",
+      "*.example.org"
+    ],
+    "deny_private_ranges": true,
+    "deny_link_previews": true,
+    "deny_shell_redirects": true
+  },
+  "secrets": {
+    "registry_id": "reg_local",
+    "registry_digest": "sha256:10cbbbf9295160d6c44b40ce2ddf187d4c4b98075d33d7e084b8e2ef8e0dfcbc",
+    "value_ref_mode": "hmac_sha256"
+  },
+  "tools": {
+    "notes_search": {
+      "effect": "read",
+      "privileged": false,
+      "allow_without_approval": true,
+      "require_approval_when_untrusted": false
+    },
+    "notes_delete": {
+      "effect": "delete",
+      "privileged": true,
+      "require_approval_when_untrusted": true
+    }
+  },
+  "approvals": {
+    "scope": "call",
+    "default_ttl_seconds": 120,
+    "require_local_method": "tty:local-user"
+  },
+  "argument_facts": {
+    "query": "query",
+    "target": "target"
+  },
+  "session_history": {
+    "max_events": 20
+  },
+  "limits": [
+    {
+      "id": "refund-budget-per-order",
+      "tool": "issue_refund",
+      "metric": "sum",
+      "argument": "amount",
+      "group_by": ["order_id"],
+      "max": 50,
+      "decision": "require_approval",
+      "reason": "Cumulative refunds over $50 for one order need local approval."
+    },
+    {
+      "id": "search-call-circuit",
+      "tool": "notes_search",
+      "metric": "calls",
+      "max": 20,
+      "decision": "deny",
+      "reason": "Per-session call circuit."
+    }
+  ],
+  "rules": [
+    {
+      "id": "deny-production-target",
+      "when": "facts.tool_name == 'notes_search' && facts.argument_facts.target == 'production'",
+      "decision": "deny",
+      "reason": "Production search target is not allowed from this policy."
+    },
+    {
+      "id": "approve-delete-after-search",
+      "when": "facts.tool_name == 'notes_delete' && facts.session_history.exists(e, e.operation == 'tools/call' && e.tool_name == 'notes_search')",
+      "decision": "require_approval",
+      "reason": "Deleting after searching in the same session needs local approval."
+    },
+    {
+      "id": "deny-untrusted-delete",
+      "when": "tool.name == 'notes_delete' && labels.trust == 'tool_output'",
+      "decision": "deny",
+      "reason": "Tool output cannot authorize deletion."
+    },
+    {
+      "id": "redact-email-egress",
+      "when": "egress.kind == 'email'",
+      "decision": "redact",
+      "reason": "Email addresses are redacted before the ledger."
+    }
+  ]
+}

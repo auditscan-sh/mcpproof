@@ -1,0 +1,42 @@
+cases:
+  - name: allow read inside workspace
+    facts:
+      tool_name: read_file
+      argument_facts: { path: /workspace/README.md }
+    expect:
+      decision: allow
+      matched_rules: ["allow-workspace-read"]
+  - name: deny read outside workspace
+    facts:
+      tool_name: read_file
+      argument_facts: { path: /etc/passwd }
+    expect:
+      decision: deny
+      matched_rules: ["deny-outside-workspace"]
+  - name: deny path traversal inside prefix
+    facts:
+      tool_name: read_file
+      argument_facts: { path: /workspace/../etc/passwd }
+    expect:
+      decision: deny
+      matched_rules: ["deny-path-traversal"]
+  - name: approve write inside workspace
+    facts:
+      tool_name: write_file
+      argument_facts: { path: /workspace/notes.md }
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-workspace-write"]
+  - name: deny delete
+    facts:
+      tool_name: delete_file
+      argument_facts: { path: /workspace/notes.md }
+    expect:
+      decision: deny
+      matched_rules: ["deny-delete"]
+  - name: deny unknown tool by default
+    facts:
+      tool_name: unknown_tool
+    expect:
+      decision: deny
+      matched_rules: ["policy.default"]

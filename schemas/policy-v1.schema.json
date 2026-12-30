@@ -1,0 +1,302 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mcpproof/policy/v1",
+  "title": "MCPProof policy v1",
+  "description": "Local policy evaluated against normalized facts from AgentWire events and the lock. Inputs are normalized facts only; evaluation reads no wall clock, no network, no randomness, and no implicit environment.",
+  "$comment": "Rule expressions in rules[].when are CEL strings evaluated with variable `facts` (a dyn map of the normalized facts document). The built-in invariants I1, I2, I4 and the tool table run first; the first matching rule in order decides before I3/default handling. Compile or runtime errors fail closed as policy.rule_error. Secrets are referenced through registry value refs; literal secret values never appear in a policy.",
+  "type": "object",
+  "required": [
+    "schema",
+    "policy_version",
+    "name",
+    "defaults",
+    "egress",
+    "secrets",
+    "tools",
+    "approvals"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "mcpproof/policy/v1"
+    },
+    "policy_version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "defaults": {
+      "type": "object",
+      "required": [
+        "decision",
+        "on_error",
+        "on_ledger_failure"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "description": "Decision when no tool entry or rule matches.",
+          "enum": [
+            "allow",
+            "deny",
+            "require_approval"
+          ]
+        },
+        "on_error": {
+          "description": "Decision when policy evaluation errors. deny is recommended.",
+          "enum": [
+            "deny",
+            "allow_degraded"
+          ]
+        },
+        "on_ledger_failure": {
+          "description": "Decision when the receipt cannot be appended to the ledger.",
+          "enum": [
+            "deny"
+          ]
+        }
+      }
+    },
+    "egress": {
+      "type": "object",
+      "required": [
+        "allow_hosts",
+        "deny_private_ranges",
+        "deny_link_previews",
+        "deny_shell_redirects"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "allow_hosts": {
+          "description": "Allowed hostname patterns, e.g. api.example.com or *.example.org. An empty list allows no hosts.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "deny_private_ranges": {
+          "type": "boolean"
+        },
+        "deny_link_previews": {
+          "type": "boolean"
+        },
+        "deny_shell_redirects": {
+          "type": "boolean"
+        }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "required": [
+        "registry_id",
+        "registry_digest",
+        "value_ref_mode"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "registry_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "registry_digest": {
+          "description": "Digest of the loaded registry. The literal \"auto\" asks the proxy to fill this field from the registry before pinning policy_digest into decisions.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha256Digest"
+            },
+            {
+              "const": "auto"
+            }
+          ]
+        },
+        "value_ref_mode": {
+          "description": "How registered secret values are represented in projections and receipts.",
+          "enum": [
+            "hmac_sha256",
+            "opaque_id"
+          ]
+        }
+      }
+    },
+    "tools": {
+      "description": "Map of tool name to tool policy entry.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/toolPolicy"
+      }
+    },
+    "approvals": {
+      "type": "object",
+      "required": [
+        "scope",
+        "default_ttl_seconds",
+        "require_local_method"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "description": "Default scope of an approval.",
+          "enum": [
+            "call",
+            "session",
+            "value"
+          ]
+        },
+        "default_ttl_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "require_local_method": {
+          "description": "Approval method that must be local to the host, e.g. tty:local-user.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rule"
+      }
+    },
+    "limits": {
+      "description": "Session-scoped cumulative call or numeric-sum budgets evaluated before CEL rules and the tool table. Projected usage is recorded in facts for deterministic replay; allowed/forwarded calls update the counter.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/limit"
+      }
+    },
+    "argument_facts": {
+      "description": "Maps safe fact names to dotted paths inside tools/call params.arguments. Selected scalar values (or arrays of scalars) are redacted for registered values and projected into facts.argument_facts for CEL rules and deterministic replay. Objects and null are not projected.",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "session_history": {
+      "description": "Opt in to recording compact summaries of previously forwarded operations in facts.session_history for sequence-aware CEL rules. max_events 0 uses the default (20); maximum 1000. Disabled when omitted.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_events": { "type": "integer", "minimum": 0, "maximum": 1000 }
+      }
+    },
+    "redaction": {
+      "description": "When enabled, I2 registered-value egress is replaced with registry ref placeholders before forwarding, provided no other rule denies or requires approval. Redaction never overrides I1, I4, default-deny, or approval requirements.",
+      "type": "object",
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256Digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "limit": {
+      "type": "object",
+      "required": ["id", "tool", "metric", "max", "decision", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "tool": { "description": "Tool name or \"*\" for all tools.", "type": "string", "minLength": 1 },
+        "metric": { "enum": ["calls", "sum"] },
+        "argument": { "description": "Required for metric sum: dotted argument path to a numeric value.", "type": "string", "minLength": 1 },
+        "group_by": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "max": { "type": "number", "minimum": 0 },
+        "decision": { "enum": ["deny", "require_approval"] },
+        "reason": { "type": "string", "minLength": 1 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "metric": { "const": "sum" } }, "required": ["metric"] },
+          "then": { "required": ["argument"] }
+        },
+        {
+          "if": { "properties": { "metric": { "const": "calls" } }, "required": ["metric"] },
+          "then": { "not": { "required": ["argument"] } }
+        }
+      ]
+    },
+    "toolPolicy": {
+      "type": "object",
+      "required": [
+        "effect",
+        "privileged",
+        "require_approval_when_untrusted"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "effect": {
+          "description": "Primary effect class of the tool.",
+          "enum": [
+            "read",
+            "write",
+            "exec",
+            "net",
+            "delete"
+          ]
+        },
+        "privileged": {
+          "type": "boolean"
+        },
+        "allow_without_approval": {
+          "description": "When true, an unprivileged tool may run without approval under the stated conditions. Absent means the default applies.",
+          "type": "boolean"
+        },
+        "require_approval_when_untrusted": {
+          "description": "Require approval when any input label has trust other than system or user.",
+          "type": "boolean"
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "required": [
+        "id",
+        "when",
+        "decision",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "when": {
+          "description": "CEL expression evaluated against variable `facts`. Must return bool; errors fail closed as policy.rule_error.",
+          "type": "string",
+          "minLength": 1
+        },
+        "decision": {
+          "enum": [
+            "allow",
+            "deny",
+            "redact",
+            "require_approval"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

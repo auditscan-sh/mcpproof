@@ -1,0 +1,8 @@
+{
+  "schema": "mcpproof/checkpoint/v1",
+  "size": 2,
+  "root_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "timestamp": "2026-12-23T10:05:00Z",
+  "keyid": "k_0123456789abcdef",
+  "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+}
