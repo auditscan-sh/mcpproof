@@ -18,9 +18,12 @@
     "test": "node --test"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "dependencies": {
-    "@opencode/plugin": "latest"
+    "@opencode/plugin": "2.6.7"
+  },
+  "overrides": {
+    "tar": "8.2.3"
   }
 }
