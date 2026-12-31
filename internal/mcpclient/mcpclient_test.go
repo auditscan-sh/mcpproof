@@ -166,11 +166,18 @@ func fixturePath(t *testing.T, kind, name string) string {
 	return path
 }
 
+// fixtureTimeout bounds each fixture-server handshake. Fixture tests launch a
+// real interpreter (Node or Python); on a cold Windows CI runner the first
+// launch of the interpreter can stall well past the 15s product default while
+// the image warms up, so the fixture tests get a more generous deadline.
+const fixtureTimeout = 60 * time.Second
+
 func fetchFixture(t *testing.T, command []string, offered string) *Manifest {
 	t.Helper()
 	m, err := Fetch(context.Background(), Options{
 		Command:         command,
 		ProtocolVersion: offered,
+		Timeout:         fixtureTimeout,
 	})
 	if err != nil {
 		t.Fatalf("Fetch(%v, offered=%q): %v", command, offered, err)
