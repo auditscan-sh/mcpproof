@@ -1,0 +1,45 @@
+{
+  "name": "mcpproof",
+  "version": "0.0.0",
+  "description": "Local policy gateway for MCP clients with offline-verifiable receipts.",
+  "license": "Apache-2.0",
+  "author": "AuditScan.sh (https://auditscan.sh)",
+  "homepage": "https://auditscan.sh/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/auditscan-sh/mcpproof.git"
+  },
+  "bugs": {
+    "url": "https://github.com/auditscan-sh/mcpproof/issues"
+  },
+  "keywords": [
+    "mcp",
+    "security",
+    "policy",
+    "receipts"
+  ],
+  "bin": {
+    "mcpproof": "bin/mcpproof.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "THIRD-PARTY-NOTICES.md"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "optionalDependencies": {
+    "@auditscan-sh/mcpproof-linux-x64": "0.0.0",
+    "@auditscan-sh/mcpproof-linux-arm64": "0.0.0",
+    "@auditscan-sh/mcpproof-darwin-x64": "0.0.0",
+    "@auditscan-sh/mcpproof-darwin-arm64": "0.0.0",
+    "@auditscan-sh/mcpproof-win32-x64": "0.0.0"
+  }
+}

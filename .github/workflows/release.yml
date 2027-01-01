@@ -1,0 +1,253 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Resolve version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0.0-dryrun"
+          fi
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "invalid release version: $version" >&2
+            exit 1
+          fi
+          if [[ "$version" == *-* ]]; then
+            npm_tag="next"
+            prerelease="true"
+          else
+            npm_tag="latest"
+            prerelease="false"
+          fi
+          {
+            echo "VERSION=$version"
+            echo "NPM_TAG=$npm_tag"
+            echo "PRERELEASE=$prerelease"
+          } >> "$GITHUB_ENV"
+      - name: Build release packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          targets=(
+            "linux-x64 linux x64 linux amd64 mcpproof"
+            "linux-arm64 linux arm64 linux arm64 mcpproof"
+            "darwin-x64 darwin x64 darwin amd64 mcpproof"
+            "darwin-arm64 darwin arm64 darwin arm64 mcpproof"
+            "win32-x64 win32 x64 windows amd64 mcpproof.exe"
+          )
+          rm -rf dist
+          mkdir -p dist/npm/mcpproof dist/npm-tarballs dist/release
+          cp -R npm/mcpproof/. dist/npm/mcpproof/
+          cp LICENSE NOTICE THIRD-PARTY-NOTICES.md dist/npm/mcpproof/
+          chmod +x dist/npm/mcpproof/bin/mcpproof.js
+          VERSION="$VERSION" node -e '
+            const fs = require("node:fs");
+            const file = "dist/npm/mcpproof/package.json";
+            const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
+            pkg.version = process.env.VERSION;
+            for (const name of Object.keys(pkg.optionalDependencies || {})) {
+              pkg.optionalDependencies[name] = process.env.VERSION;
+            }
+            fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");
+          '
+          for spec in "${targets[@]}"; do
+            read -r npm_target npm_os npm_cpu goos goarch bin_name <<< "$spec"
+            bin_dir="dist/bin/${npm_target}"
+            mkdir -p "$bin_dir"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath \
+              -ldflags="-s -w -X github.com/auditscan-sh/mcpproof/internal/version.Version=${VERSION}" \
+              -o "${bin_dir}/${bin_name}" ./cmd/mcpproof
+
+            pkg_dir="dist/npm/@auditscan-sh/mcpproof-${npm_target}"
+            mkdir -p "${pkg_dir}/bin"
+            cp "${bin_dir}/${bin_name}" "${pkg_dir}/bin/${bin_name}"
+            chmod +x "${pkg_dir}/bin/${bin_name}"
+            cp LICENSE NOTICE THIRD-PARTY-NOTICES.md "$pkg_dir/"
+            cat > "${pkg_dir}/package.json" <<EOF
+          {
+            "name": "@auditscan-sh/mcpproof-${npm_target}",
+            "version": "${VERSION}",
+            "description": "Platform binary for mcpproof (${npm_target}).",
+            "license": "Apache-2.0",
+            "author": "AuditScan.sh (https://auditscan.sh)",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/auditscan-sh/mcpproof.git"
+            },
+            "homepage": "https://auditscan.sh/",
+            "os": ["${npm_os}"],
+            "cpu": ["${npm_cpu}"],
+            "preferUnplugged": true,
+            "files": [
+              "bin/",
+              "LICENSE",
+              "NOTICE",
+              "THIRD-PARTY-NOTICES.md"
+            ]
+          }
+          EOF
+
+            archive_dir="dist/release-stage/${npm_target}"
+            mkdir -p "$archive_dir"
+            cp "${bin_dir}/${bin_name}" "$archive_dir/"
+            chmod +x "$archive_dir/${bin_name}"
+            cp LICENSE NOTICE THIRD-PARTY-NOTICES.md "$archive_dir/"
+            if [[ "$npm_os" == "win32" ]]; then
+              python - "$archive_dir" "$GITHUB_WORKSPACE/dist/release/mcpproof-${npm_target}.zip" <<'PY'
+          import pathlib
+          import sys
+          import zipfile
+
+          source = pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as archive:
+              for path in sorted(source.iterdir()):
+                  archive.write(path, path.name)
+          PY
+            else
+              tar -czf "dist/release/mcpproof-${npm_target}.tar.gz" -C "$archive_dir" .
+            fi
+          done
+          (cd dist/release && sha256sum mcpproof-* > SHA256SUMS && sha256sum -c SHA256SUMS)
+          for dir in dist/npm/@auditscan-sh/mcpproof-* dist/npm/mcpproof; do
+            (cd "$dir" && npm pack --pack-destination "$GITHUB_WORKSPACE/dist/npm-tarballs" --silent)
+          done
+          python - "$GITHUB_WORKSPACE/dist/npm-tarballs" "$VERSION" <<'PY'
+          import pathlib
+          import sys
+          import tarfile
+
+          root = pathlib.Path(sys.argv[1])
+          version = sys.argv[2]
+          legal = {"LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.md"}
+          required_main = legal | {
+              "package.json",
+              "README.md",
+              "bin/mcpproof.js",
+              "lib/platform.js",
+          }
+
+          def files_in(path):
+              with tarfile.open(path) as archive:
+                  return {
+                      member.name.removeprefix("package/")
+                      for member in archive.getmembers()
+                      if member.isfile()
+                  }
+
+          missing = required_main - files_in(root / f"mcpproof-{version}.tgz")
+          for target, binary in (
+              ("linux-x64", "mcpproof"),
+              ("linux-arm64", "mcpproof"),
+              ("darwin-x64", "mcpproof"),
+              ("darwin-arm64", "mcpproof"),
+              ("win32-x64", "mcpproof.exe"),
+          ):
+              archive = root / f"auditscan-sh-mcpproof-{target}-{version}.tgz"
+              expected = legal | {"package.json", f"bin/{binary}"}
+              missing |= expected - files_in(archive)
+          if missing:
+              print("missing from npm tarballs: " + ", ".join(sorted(missing)), file=sys.stderr)
+              raise SystemExit(1)
+          PY
+          dist/bin/linux-x64/mcpproof version --json
+          dist/bin/linux-x64/mcpproof --help >/dev/null
+          echo "Version: ${VERSION}"
+      - name: Smoke-test npm packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_dir="$(mktemp -d)"
+          cd "$test_dir"
+          npm init -y >/dev/null 2>&1
+          npm install --no-audit --no-fund --ignore-scripts \
+            "$GITHUB_WORKSPACE/dist/npm-tarballs/mcpproof-${VERSION}.tgz" \
+            "$GITHUB_WORKSPACE/dist/npm-tarballs/auditscan-sh-mcpproof-linux-x64-${VERSION}.tgz" >/dev/null
+          version_json="$(./node_modules/.bin/mcpproof version --json)"
+          VERSION="$VERSION" VERSION_JSON="$version_json" node -e '
+            const got = JSON.parse(process.env.VERSION_JSON);
+            if (got.name !== "mcpproof" || got.version !== process.env.VERSION) {
+              console.error("unexpected version:", process.env.VERSION_JSON);
+              process.exit(1);
+            }
+          '
+          echo "$version_json"
+      - name: Publish npm packages
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
+            echo "NPM_TOKEN secret is not set" >&2
+            exit 1
+          fi
+          npmrc="${RUNNER_TEMP}/npmrc"
+          printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$npmrc"
+          export NPM_CONFIG_USERCONFIG="$npmrc"
+          for dir in dist/npm/@auditscan-sh/mcpproof-* dist/npm/mcpproof; do
+            name="$(node -p "require('./${dir}/package.json').name")"
+            if npm view "${name}@${VERSION}" version >/dev/null 2>&1; then
+              echo "${name}@${VERSION} is already published"
+              continue
+            fi
+            (cd "$dir" && npm publish --access public --provenance --tag "$NPM_TAG")
+          done
+      - name: Create GitHub release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes="Prebuilt binaries and npm packages for MCPProof ${GITHUB_REF_NAME}."
+          args=()
+          if [[ "${PRERELEASE}" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "MCPProof $GITHUB_REF_NAME" --notes "$notes" "${args[@]}"
+            gh release upload "$GITHUB_REF_NAME" dist/release/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/release/* \
+              --title "MCPProof $GITHUB_REF_NAME" \
+              --notes "$notes" \
+              --verify-tag \
+              "${args[@]}"
+          fi
+      - name: Upload dry-run artifacts
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcpproof-release-dryrun
+          path: |
+            dist/npm-tarballs/*.tgz
+            dist/release/*
+          if-no-files-found: error

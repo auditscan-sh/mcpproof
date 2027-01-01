@@ -24,6 +24,8 @@ go test -race ./...
 python scripts/validate_schemas.py
 python scripts/fixture_smoke.py
 python adapters/auditscan/test_adapter.py
+(cd integrations/opencode-plugin && npm test)
+(cd npm/mcpproof && npm test)
 ```
 
 - Go changes need tests in the affected package. Parsing code should have a fuzz target; see `internal/wire` (`go test ./internal/wire -run=^$ -fuzz=FuzzReadFrame`).

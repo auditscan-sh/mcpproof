@@ -26,15 +26,40 @@ On top of that: CEL rules, cumulative `limits[]`, argument facts, session histor
 
 ## Install
 
+### npm
+
+Requires Node.js 20+.
+
+```bash
+npm install -g mcpproof
+```
+
+Or run it without installing:
+
+```bash
+npx -y mcpproof --help
+```
+
+### Go install
+
 Requires Go 1.26.
+
+```bash
+go install github.com/auditscan-sh/mcpproof/cmd/mcpproof@latest
+```
+
+### Prebuilt archives
+
+Linux (x64, arm64), macOS (x64, arm64) and Windows (x64) archives are on [Releases](https://github.com/auditscan-sh/mcpproof/releases).
+
+## Quick start
+
+The examples below use the fixture servers and policies from a repository checkout:
 
 ```bash
 git clone https://github.com/auditscan-sh/mcpproof.git
 cd mcpproof
-go install ./cmd/mcpproof
 ```
-
-## Quick start
 
 Pin a server's manifest once:
 

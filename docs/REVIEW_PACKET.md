@@ -28,6 +28,7 @@ python scripts/validate_schemas.py
 python scripts/fixture_smoke.py
 python adapters/auditscan/test_adapter.py
 (cd integrations/opencode-plugin && npm test)
+(cd npm/mcpproof && npm test)
 ```
 
 Requires Go 1.26 (`yaml.v3` and `cel-go` in `go.mod`), Python 3.10+ with `jsonschema`, and Node 20. CI adds CodeQL, the evaluation corpus and a short frame-decoder fuzz smoke.
