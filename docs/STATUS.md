@@ -36,6 +36,7 @@ python scripts/validate_schemas.py
 python scripts/fixture_smoke.py
 python adapters/auditscan/test_adapter.py
 (cd integrations/opencode-plugin && npm test)
+(cd npm/mcpproof && npm test)
 ```
 
 Schema validation needs Python `jsonschema`; fixture smoke needs Python 3.10+ and Node 20. CI adds `go vet`, `staticcheck`, `deadcode`, `govulncheck`, Windows tests, CodeQL, evaluation corpus and fuzz smoke.
