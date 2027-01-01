@@ -1,5 +1,5 @@
 {
-  "name": "mcpproof",
+  "name": "@auditscan-sh/mcpproof",
   "version": "0.0.0",
   "description": "Local policy gateway for MCP clients with offline-verifiable receipts.",
   "license": "Apache-2.0",
@@ -20,6 +20,9 @@
   ],
   "bin": {
     "mcpproof": "bin/mcpproof.js"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "files": [
     "bin/",
