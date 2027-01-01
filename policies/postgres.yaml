@@ -1,4 +1,5 @@
 # Starter policy: Postgres MCP server (edit allowed tools before use)
+# Tool names match executeautomation/mcp-database-server v1.1.0 (Postgres mode).
 schema: mcpproof/policy/v1
 policy_version: 1
 name: starter-postgres
