@@ -1,0 +1,42 @@
+# Starter policy: Postgres MCP server (edit allowed tools before use)
+# Tool names match executeautomation/mcp-database-server v1.1.0 (Postgres mode).
+schema: mcpproof/policy/v1
+policy_version: 1
+name: starter-postgres
+defaults:
+  decision: deny
+  on_error: deny
+  on_ledger_failure: deny
+egress:
+  allow_hosts: []
+  deny_private_ranges: true
+  deny_link_previews: true
+  deny_shell_redirects: true
+secrets:
+  registry_id: local
+  registry_digest: auto
+  value_ref_mode: opaque_id
+tools:
+  list_tables: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  describe_table: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  read_query: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  write_query: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_table: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  drop_table: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+approvals:
+  scope: call
+  default_ttl_seconds: 300
+  require_local_method: "tty:local-user"
+rules:
+  - id: deny-drop-table
+    when: 'facts.tool_name == "drop_table"'
+    decision: deny
+    reason: dropping tables is disabled in the starter profile
+  - id: allow-postgres-reads
+    when: 'facts.tool_name in ["list_tables", "describe_table", "read_query"]'
+    decision: allow
+    reason: read-only Postgres tools
+  - id: approve-postgres-writes
+    when: 'facts.tool_name in ["write_query", "create_table"]'
+    decision: require_approval
+    reason: Postgres write and schema changes need local approval
