@@ -63,13 +63,13 @@ jobs:
             "win32-x64 win32 x64 windows amd64 mcpproof.exe"
           )
           rm -rf dist
-          mkdir -p dist/npm/mcpproof dist/npm-tarballs dist/release
-          cp -R npm/mcpproof/. dist/npm/mcpproof/
-          cp LICENSE NOTICE THIRD-PARTY-NOTICES.md dist/npm/mcpproof/
-          chmod +x dist/npm/mcpproof/bin/mcpproof.js
+          mkdir -p dist/npm/@auditscan-sh/mcpproof dist/npm-tarballs dist/release
+          cp -R npm/mcpproof/. dist/npm/@auditscan-sh/mcpproof/
+          cp LICENSE NOTICE THIRD-PARTY-NOTICES.md dist/npm/@auditscan-sh/mcpproof/
+          chmod +x dist/npm/@auditscan-sh/mcpproof/bin/mcpproof.js
           VERSION="$VERSION" node -e '
             const fs = require("node:fs");
-            const file = "dist/npm/mcpproof/package.json";
+            const file = "dist/npm/@auditscan-sh/mcpproof/package.json";
             const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
             pkg.version = process.env.VERSION;
             for (const name of Object.keys(pkg.optionalDependencies || {})) {
@@ -135,7 +135,7 @@ jobs:
             fi
           done
           (cd dist/release && sha256sum mcpproof-* > SHA256SUMS && sha256sum -c SHA256SUMS)
-          for dir in dist/npm/@auditscan-sh/mcpproof-* dist/npm/mcpproof; do
+          for dir in dist/npm/@auditscan-sh/mcpproof-* dist/npm/@auditscan-sh/mcpproof; do
             (cd "$dir" && npm pack --pack-destination "$GITHUB_WORKSPACE/dist/npm-tarballs" --silent)
           done
           python - "$GITHUB_WORKSPACE/dist/npm-tarballs" "$VERSION" <<'PY'
@@ -161,7 +161,7 @@ jobs:
                       if member.isfile()
                   }
 
-          missing = required_main - files_in(root / f"mcpproof-{version}.tgz")
+          missing = required_main - files_in(root / f"auditscan-sh-mcpproof-{version}.tgz")
           for target, binary in (
               ("linux-x64", "mcpproof"),
               ("linux-arm64", "mcpproof"),
@@ -187,7 +187,7 @@ jobs:
           cd "$test_dir"
           npm init -y >/dev/null 2>&1
           npm install --no-audit --no-fund --ignore-scripts \
-            "$GITHUB_WORKSPACE/dist/npm-tarballs/mcpproof-${VERSION}.tgz" \
+            "$GITHUB_WORKSPACE/dist/npm-tarballs/auditscan-sh-mcpproof-${VERSION}.tgz" \
             "$GITHUB_WORKSPACE/dist/npm-tarballs/auditscan-sh-mcpproof-linux-x64-${VERSION}.tgz" >/dev/null
           version_json="$(./node_modules/.bin/mcpproof version --json)"
           VERSION="$VERSION" VERSION_JSON="$version_json" node -e '
@@ -212,7 +212,7 @@ jobs:
           npmrc="${RUNNER_TEMP}/npmrc"
           printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$npmrc"
           export NPM_CONFIG_USERCONFIG="$npmrc"
-          for dir in dist/npm/@auditscan-sh/mcpproof-* dist/npm/mcpproof; do
+          for dir in dist/npm/@auditscan-sh/mcpproof-* dist/npm/@auditscan-sh/mcpproof; do
             name="$(node -p "require('./${dir}/package.json').name")"
             if npm view "${name}@${VERSION}" version >/dev/null 2>&1; then
               echo "${name}@${VERSION} is already published"

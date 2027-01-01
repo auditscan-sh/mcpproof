@@ -31,13 +31,13 @@ On top of that: CEL rules, cumulative `limits[]`, argument facts, session histor
 Requires Node.js 20+.
 
 ```bash
-npm install -g mcpproof
+npm install -g @auditscan-sh/mcpproof
 ```
 
 Or run it without installing:
 
 ```bash
-npx -y mcpproof --help
+npx -y @auditscan-sh/mcpproof --help
 ```
 
 ### Go install

@@ -19,7 +19,7 @@ function copyFile(from, to, mode) {
 }
 
 function stagePackage(root) {
-  const pkgRoot = path.join(root, "node_modules", "mcpproof");
+  const pkgRoot = path.join(root, "node_modules", ...pkg.name.split("/"));
   copyFile(path.join(__dirname, "..", "package.json"), path.join(pkgRoot, "package.json"));
   copyFile(path.join(__dirname, "..", "bin", "mcpproof.js"), path.join(pkgRoot, "bin", "mcpproof.js"), 0o755);
   copyFile(path.join(__dirname, "..", "lib", "platform.js"), path.join(pkgRoot, "lib", "platform.js"));
@@ -57,6 +57,7 @@ test("targets cover the supported platform packages", () => {
 });
 
 test("optionalDependencies match the supported target packages", () => {
+  assert.equal(pkg.name, "@auditscan-sh/mcpproof");
   const expected = Object.fromEntries(
     Object.values(TARGETS).map((target) => [target.packageName, pkg.version])
   );
