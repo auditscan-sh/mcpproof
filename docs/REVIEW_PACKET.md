@@ -30,7 +30,7 @@ python adapters/auditscan/test_adapter.py
 (cd integrations/opencode-plugin && npm test)
 ```
 
-Requires Go 1.26 (`yaml.v3` and `cel-go` in `go.mod`), Python 3.10+ with `jsonschema`, and Node 20. CI adds CodeQL, the evaluation corpus and a short frame-decoder fuzz smoke.
+Requires Go 1.26 (`yaml.v3` and `cel-go` in `go.mod`), Python 3.10+ with `jsonschema`, and Node 22. CI adds CodeQL, the evaluation corpus and a short frame-decoder fuzz smoke.
 
 ## Constraints that are design choices, not bugs
 
