@@ -1,0 +1,37 @@
+cases:
+  - name: allow list tables read
+    facts:
+      tool_name: list_tables
+    expect:
+      decision: allow
+      matched_rules: ["allow-postgres-reads"]
+  - name: allow read query
+    facts:
+      tool_name: read_query
+    expect:
+      decision: allow
+      matched_rules: ["allow-postgres-reads"]
+  - name: approve write query
+    facts:
+      tool_name: write_query
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-postgres-writes"]
+  - name: approve create table
+    facts:
+      tool_name: create_table
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-postgres-writes"]
+  - name: deny drop table
+    facts:
+      tool_name: drop_table
+    expect:
+      decision: deny
+      matched_rules: ["deny-drop-table"]
+  - name: deny unknown tool by default
+    facts:
+      tool_name: execute_shell
+    expect:
+      decision: deny
+      matched_rules: ["policy.default"]
