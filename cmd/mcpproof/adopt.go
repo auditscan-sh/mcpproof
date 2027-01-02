@@ -132,7 +132,22 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 		if configPath == "" {
-			return fail(fmt.Errorf("no config found for client %q", client))
+			paths := clientConfigPaths(client, home, project, homeExplicit)
+			errMsg := fmt.Sprintf("no config found for client %q", client)
+			result.OK = false
+			result.Error = errMsg
+			if asJSON {
+				return fail(fmt.Errorf("no config found for client %q; checked: %s", client, strings.Join(paths, ", ")))
+			}
+			fmt.Fprintf(stderr, "mcpproof: adopt: %s\nchecked:\n", errMsg)
+			for _, p := range paths {
+				fmt.Fprintf(stderr, "  %s (not found)\n", p)
+			}
+			fmt.Fprintln(stderr, "next steps:")
+			fmt.Fprintln(stderr, "  - Open or install the client once so it creates its config, then rerun this command.")
+			fmt.Fprintf(stderr, "  - Point at an existing JSON config with: mcpproof adopt --client %s --config PATH\n", client)
+			fmt.Fprintln(stderr, "  - No client config? Gate a stdio server directly with mcpproof lock and mcpproof wrap.")
+			return exitFailure
 		}
 	} else {
 		configPath, err = filepath.Abs(configPath)
@@ -144,6 +159,9 @@ func runAdopt(args []string, stdout, stderr io.Writer) int {
 
 	original, err := readConfigFile(configPath)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fail(fmt.Errorf("read config: file not found: %s (check the --config path)", configPath))
+		}
 		return fail(fmt.Errorf("read config: %w", err))
 	}
 	root, err := decodeConfigJSONObject(original)
@@ -699,8 +717,23 @@ func writeAdoptHuman(w io.Writer, result adoptResult, dryRun bool) {
 	}
 	if dryRun {
 		fmt.Fprintf(w, "dry-run: %d to adopt, %d skipped, %d failed; nothing written\n", result.Adopted, result.Skipped, result.Failed)
+		if result.Adopted > 0 {
+			fmt.Fprintln(w, "next: rerun with --apply to write the config (observe mode by default; add --enforce to block).")
+		}
 	} else {
 		fmt.Fprintf(w, "adopted %d, skipped %d, failed %d; updated %s\n", result.Adopted, result.Skipped, result.Failed, result.Config)
+		stateDir := ""
+		for _, e := range result.Entries {
+			if e.StateDir != "" {
+				stateDir = e.StateDir
+				break
+			}
+		}
+		if stateDir != "" {
+			fmt.Fprintf(w, "next: restart %s to load the wrapped config, then run: mcpproof report --state-dir %s\n", result.Client, stateDir)
+		} else {
+			fmt.Fprintf(w, "next: restart %s to load the wrapped config, then inspect receipts with mcpproof report.\n", result.Client)
+		}
 	}
 }
 
@@ -749,5 +782,12 @@ Behavior:
     least one entry succeeds, the config is written and the command exits 1 to
     report the partial failure. If none succeed, nothing is written and the
     command exits 1.
+
+Examples:
+  mcpproof adopt --client claude-desktop
+  mcpproof adopt --client claude-desktop --apply
+  mcpproof adopt --client cursor --config C:\Users\me\.cursor\mcp.json --apply --enforce
+  mcpproof adopt --client claude-desktop --apply --observe --json
 `, mcpclient.DefaultTimeout)
+	writeHelpFooter(w)
 }

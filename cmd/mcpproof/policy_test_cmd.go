@@ -103,6 +103,7 @@ Flags:
   --json          Print a JSON object
   -h, --help      Show this help
 `)
+	writeHelpFooter(w)
 }
 
 type policyTestCaseFile struct {
@@ -266,6 +267,7 @@ Flags:
   --json          Print a JSON result
   -h, --help      Show this help
 `)
+	writeHelpFooter(w)
 }
 
 func normalizePolicyTestFacts(f *facts.Facts) {

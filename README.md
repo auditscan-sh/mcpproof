@@ -92,6 +92,7 @@ Drop `--observe` to enforce. A denied call is never forwarded, and the receipt i
 `inventory` looks at local MCP client configs without writing anything. `adopt` rewrites stdio entries to run through `mcpproof wrap`, with a backup, a lock and a conservative policy per server.
 
 ```bash
+mcpproof doctor                                  # check configs and next steps
 mcpproof inventory
 mcpproof adopt --client claude-desktop           # dry run
 mcpproof adopt --client claude-desktop --apply

@@ -161,4 +161,5 @@ Flags:
   --json                   Print analyzer/v1 JSON to stdout
   -h, --help               Show this help
 `)
+	writeHelpFooter(w)
 }

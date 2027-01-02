@@ -147,4 +147,5 @@ Flags:
 
 Without -- <command>, the stored stdio command of the selected entry is used.
 `, defaultLockPath, mcpclient.DefaultTimeout)
+	writeHelpFooter(w)
 }

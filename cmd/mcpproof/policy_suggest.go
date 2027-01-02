@@ -126,4 +126,5 @@ Flags:
   --force            Overwrite --out if it exists
   -h, --help         Show this help
 `)
+	writeHelpFooter(w)
 }

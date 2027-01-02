@@ -106,4 +106,5 @@ Flags:
   --json           Print the summary JSON to stdout
   -h, --help       Show this help
 `)
+	writeHelpFooter(w)
 }

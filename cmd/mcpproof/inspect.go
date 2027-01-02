@@ -241,4 +241,5 @@ Flags:
   --kind KIND          Target kind for remote upload: skill (default) or mcp-server
   -h, --help           Show this help
 `)
+	writeHelpFooter(w)
 }

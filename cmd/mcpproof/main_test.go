@@ -50,8 +50,16 @@ func TestRunVersionText(t *testing.T) {
 	if stderr != "" {
 		t.Errorf("stderr = %q, want empty", stderr)
 	}
-	if want := fmt.Sprintf("%s %s\n", version.Name, version.Version); stdout != want {
-		t.Fatalf("stdout = %q, want %q", stdout, want)
+	for _, want := range []string{
+		fmt.Sprintf("%s %s\n", version.Name, version.Version),
+		"Created by AuditScan.sh",
+		"Website: https://auditscan.sh",
+		"License: Apache-2.0",
+		"Source:  https://github.com/auditscan-sh/mcpproof",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout = %q, want it to contain %q", stdout, want)
+		}
 	}
 	if version.Name != "mcpproof" || version.Version != "dev" {
 		t.Errorf("version package = (%q, %q), want defaults (\"mcpproof\", \"dev\") in an unstamped test build", version.Name, version.Version)
@@ -67,11 +75,6 @@ func TestRunVersionJSON(t *testing.T) {
 		t.Errorf("stderr = %q, want empty", stderr)
 	}
 
-	want := fmt.Sprintf(`{"name":"mcpproof","version":%q,"go":%q,"os":%q,"arch":%q}`+"\n",
-		version.Version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
-	if stdout != want {
-		t.Fatalf("stdout = %q, want %q", stdout, want)
-	}
 	if strings.Count(stdout, "\n") != 1 {
 		t.Errorf("stdout has %d newlines, want exactly one JSON line", strings.Count(stdout, "\n"))
 	}
@@ -81,19 +84,30 @@ func TestRunVersionJSON(t *testing.T) {
 		t.Fatalf("stdout is not a JSON object of strings: %v (%q)", err, stdout)
 	}
 	wantFields := map[string]string{
-		"name":    "mcpproof",
-		"version": version.Version,
-		"go":      runtime.Version(),
-		"os":      runtime.GOOS,
-		"arch":    runtime.GOARCH,
+		"name":        "mcpproof",
+		"version":     version.Version,
+		"go":          runtime.Version(),
+		"os":          runtime.GOOS,
+		"arch":        runtime.GOARCH,
+		"product":     version.Product,
+		"description": version.Description,
+		"author":      version.Author,
+		"url":         version.URL,
+		"source":      version.SourceURL,
+		"license":     version.License,
+		"license_url": version.LicenseURL,
+		"copyright":   version.Copyright,
 	}
 	if len(got) != len(wantFields) {
-		t.Errorf("JSON fields = %v, want exactly %v", got, wantFields)
+		t.Errorf("JSON fields = %d, want exactly %d: %v", len(got), len(wantFields), got)
 	}
 	for key, value := range wantFields {
 		if got[key] != value {
 			t.Errorf("JSON %q = %q, want %q", key, got[key], value)
 		}
+	}
+	if !strings.Contains(stdout, `"author":"AuditScan.sh"`) || !strings.Contains(stdout, `"url":"https://auditscan.sh"`) || !strings.Contains(stdout, `"license":"Apache-2.0"`) {
+		t.Errorf("version JSON missing attribution metadata: %q", stdout)
 	}
 }
 

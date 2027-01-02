@@ -147,4 +147,5 @@ Flags:
 
 Without --yes, approval is read from an interactive terminal.
 `)
+	writeHelpFooter(w)
 }

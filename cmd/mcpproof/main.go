@@ -24,7 +24,19 @@ const (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	os.Exit(runMain(os.Args[1:]))
+}
+
+// runMain keeps unexpected panics from printing Go tracebacks to users. The
+// panic value is intentionally not printed because it may contain local data.
+func runMain(args []string) (code int) {
+	code = exitFailure
+	defer func() {
+		if recover() != nil {
+			fmt.Fprintf(os.Stderr, "mcpproof: internal error; please report this at %s/issues\n", version.SourceURL)
+		}
+	}()
+	return run(args, os.Stdin, os.Stdout, os.Stderr)
 }
 
 // run is the CLI entry point with injected streams so it can be tested without
@@ -45,6 +57,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runDiff(args[1:], stdin, stdout, stderr)
 	case "import":
 		return runImport(args[1:], stdin, stdout, stderr)
+	case "doctor":
+		return runDoctor(args[1:], stdout, stderr)
 	case "inventory":
 		return runInventory(args[1:], stdout, stderr)
 	case "adopt":
@@ -73,7 +87,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runInspect(args[1:], stdout, stderr)
 	case "policy":
 		return runPolicy(args[1:], stdout, stderr)
-	case "version":
+	case "about":
+		return runAbout(args[1:], stdout, stderr)
+	case "version", "-v", "--version":
 		return runVersion(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		return runHelp(args[1:], stdout, stderr)
@@ -82,10 +98,59 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "mcpproof: unknown option %q\n", args[0])
 		} else {
 			fmt.Fprintf(stderr, "mcpproof: unknown command %q\n", args[0])
+			if suggestion := suggestCommand(args[0]); suggestion != "" {
+				fmt.Fprintf(stderr, "Did you mean %q?\n", suggestion)
+			}
 		}
 		writeUsage(stderr)
 		return exitUsage
 	}
+}
+
+func suggestCommand(input string) string {
+	if strings.TrimSpace(input) == "" {
+		return ""
+	}
+	commands := []string{
+		"doctor", "inventory", "adopt", "wrap", "lock", "verify", "diff", "import",
+		"policy", "inspect", "analyze", "approve-helper", "report", "verify-receipt",
+		"verify-ledger", "checkpoint", "replay", "export-bundle", "eval", "version", "about", "help",
+	}
+	best, bestDist := "", 3
+	for _, cmd := range commands {
+		if d := editDistance(input, cmd); d < bestDist {
+			best, bestDist = cmd, d
+		}
+	}
+	return best
+}
+
+func editDistance(a, b string) int {
+	ar, br := []rune(strings.ToLower(a)), []rune(strings.ToLower(b))
+	prev := make([]int, len(br)+1)
+	cur := make([]int, len(br)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ar); i++ {
+		cur[0] = i
+		for j := 1; j <= len(br); j++ {
+			cost := 1
+			if ar[i-1] == br[j-1] {
+				cost = 0
+			}
+			m := prev[j] + 1
+			if cur[j-1]+1 < m {
+				m = cur[j-1] + 1
+			}
+			if prev[j-1]+cost < m {
+				m = prev[j-1] + cost
+			}
+			cur[j] = m
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(br)]
 }
 
 func runVersion(args []string, stdout, stderr io.Writer) int {
@@ -106,21 +171,41 @@ func runVersion(args []string, stdout, stderr io.Writer) int {
 
 	if !asJSON {
 		fmt.Fprintf(stdout, "%s %s\n", version.Name, version.Version)
+		fmt.Fprintf(stdout, "Created by %s\n", version.Author)
+		fmt.Fprintf(stdout, "Website: %s\n", version.URL)
+		fmt.Fprintf(stdout, "License: %s (%s)\n", version.License, version.LicenseURL)
+		fmt.Fprintf(stdout, "Source:  %s\n", version.SourceURL)
 		return exitSuccess
 	}
 
 	info := struct {
-		Name    string `json:"name"`
-		Version string `json:"version"`
-		Go      string `json:"go"`
-		OS      string `json:"os"`
-		Arch    string `json:"arch"`
+		Name        string `json:"name"`
+		Version     string `json:"version"`
+		Go          string `json:"go"`
+		OS          string `json:"os"`
+		Arch        string `json:"arch"`
+		Product     string `json:"product"`
+		Description string `json:"description"`
+		Author      string `json:"author"`
+		URL         string `json:"url"`
+		Source      string `json:"source"`
+		License     string `json:"license"`
+		LicenseURL  string `json:"license_url"`
+		Copyright   string `json:"copyright"`
 	}{
-		Name:    version.Name,
-		Version: version.Version,
-		Go:      runtime.Version(),
-		OS:      runtime.GOOS,
-		Arch:    runtime.GOARCH,
+		Name:        version.Name,
+		Version:     version.Version,
+		Go:          runtime.Version(),
+		OS:          runtime.GOOS,
+		Arch:        runtime.GOARCH,
+		Product:     version.Product,
+		Description: version.Description,
+		Author:      version.Author,
+		URL:         version.URL,
+		Source:      version.SourceURL,
+		License:     version.License,
+		LicenseURL:  version.LicenseURL,
+		Copyright:   version.Copyright,
 	}
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
@@ -141,6 +226,10 @@ func runHelp(args []string, stdout, stderr io.Writer) int {
 		writeUsage(stderr)
 		return exitUsage
 	}
+	if args[0] == "-h" || args[0] == "--help" {
+		writeUsage(stdout)
+		return exitSuccess
+	}
 	switch args[0] {
 	case "lock":
 		writeLockUsage(stdout)
@@ -150,6 +239,8 @@ func runHelp(args []string, stdout, stderr io.Writer) int {
 		writeDiffUsage(stdout)
 	case "import":
 		writeImportUsage(stdout)
+	case "doctor":
+		writeDoctorUsage(stdout)
 	case "inventory":
 		writeInventoryUsage(stdout)
 	case "adopt":
@@ -178,6 +269,8 @@ func runHelp(args []string, stdout, stderr io.Writer) int {
 		writeInspectUsage(stdout)
 	case "policy":
 		writePolicyUsage(stdout)
+	case "about":
+		writeAboutUsage(stdout)
 	case "version":
 		writeVersionUsage(stdout)
 	case "help":
@@ -500,30 +593,61 @@ func parseMaxMessageBytes(value string) (int, error) {
 func writeUsage(w io.Writer) {
 	fmt.Fprint(w, `usage: mcpproof <command> [args...]
 
-Commands:
+MCPProof is a local policy gateway for MCP. It sits between an MCP client and
+its servers, checks tool calls, and records signed receipts you can verify offline.
+
+Start here
+  doctor          Check local client configs, project state and next steps
+  inventory       Discover local MCP client configs and flag risky entries (read-only)
+  adopt           Rewrite local client config entries to run through mcpproof wrap
+  wrap            Relay an MCP server, with optional policy enforcement
+
+Pin and verify servers
   lock            Pin a live server's manifest in the lock file with approval
   verify          Check lock integrity and compare a locked server with a live one
   diff            Report drift between a locked server and a live one
   import          Import a server entry from a supported snapshot
-  inventory       Discover local MCP client configs and flag risky entries (read-only)
-  adopt           Rewrite local client config entries to run through mcpproof wrap
-  wrap            Relay an MCP stdio server, optionally with policy enforcement
+
+Policy and inspection
+  policy          Generate starter policies and manage signed policy packs
+  inspect         Scan a skill or MCP directory statically for capabilities
+  analyze         Run an optional advisory analyzer over a server artifact
   approve-helper  Show a local approval prompt for MCPPROOF_APPROVER_CMD
+
+Evidence
+  report          Summarize the local decision ledger
   verify-receipt  Verify a signed receipt offline
   verify-ledger   Verify the receipt chain and Merkle checkpoint
   checkpoint      Create a signed Merkle checkpoint (pin)
   replay          Recompute decisions from recorded facts
-  report          Summarize the local decision ledger
   export-bundle   Write a portable offline-verifiable evidence ZIP
-  analyze         Run an optional advisory analyzer over a server artifact
+
+Utilities
   eval            Run the executable evaluation corpus
-  inspect         Scan a skill or MCP directory statically for capabilities
-  policy          Generate starter policies and manage signed policy packs
   version         Print version information
+  about           Print project, author, website and license information
   help            Show help for a command
 
-Run "mcpproof help <command>" for details on a command.
+Common flows
+  # see what MCP clients and servers exist on this machine
+  mcpproof doctor
+
+  # preview, then wrap client entries in observe mode
+  mcpproof adopt --client claude-desktop
+  mcpproof adopt --client claude-desktop --apply
+
+  # gate a stdio server directly
+  mcpproof lock --id my-server --yes -- <server command>
+  mcpproof policy init --lock mcp.lock --server my-server --out policy.yaml
+  mcpproof wrap --policy policy.yaml --lock mcp.lock --server my-server -- <server command>
+
+  # summarize and verify the resulting evidence
+  mcpproof report --state-dir .mcpproof
+  mcpproof verify-ledger --state-dir .mcpproof
+
+Run "mcpproof help <command>" for flags and details.
 `)
+	writeHelpFooter(w)
 }
 
 func writeWrapUsage(w io.Writer) {
@@ -588,15 +712,17 @@ Sandbox mode wraps a stdio server command in docker/podman and is optional;
 it does not pull or pin images and is not a substitute for policy.
 
 `, wire.DefaultMaxMessageBytes)
+	writeHelpFooter(w)
 }
 
 func writeVersionUsage(w io.Writer) {
 	fmt.Fprint(w, `usage: mcpproof version [--json]
 
-Print the program version.
+Print the program version and project attribution.
 
 Flags:
-  --json      Print one JSON object with name, version, Go toolchain, OS, and architecture
+  --json      Print one JSON object with version, build, author, URL, and license metadata
   -h, --help  Show this help
 `)
+	writeHelpFooter(w)
 }

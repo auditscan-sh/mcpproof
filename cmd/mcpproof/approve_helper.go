@@ -118,4 +118,5 @@ Flags:
   --no-tty          Do not prompt on the controlling terminal
   -h, --help        Show this help
 `)
+	writeHelpFooter(w)
 }
