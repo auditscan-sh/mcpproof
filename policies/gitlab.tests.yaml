@@ -1,0 +1,43 @@
+cases:
+  - name: allow search repositories read
+    facts:
+      tool_name: search_repositories
+    expect:
+      decision: allow
+      matched_rules: ["allow-gitlab-reads"]
+  - name: allow get file contents read
+    facts:
+      tool_name: get_file_contents
+    expect:
+      decision: allow
+      matched_rules: ["allow-gitlab-reads"]
+  - name: approve create merge request
+    facts:
+      tool_name: create_merge_request
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-gitlab-writes"]
+  - name: approve push files
+    facts:
+      tool_name: push_files
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-gitlab-writes"]
+  - name: deny merge merge request
+    facts:
+      tool_name: merge_merge_request
+    expect:
+      decision: deny
+      matched_rules: ["deny-gitlab-destructive-and-repo-creation"]
+  - name: deny delete issue
+    facts:
+      tool_name: delete_issue
+    expect:
+      decision: deny
+      matched_rules: ["deny-gitlab-destructive-and-repo-creation"]
+  - name: deny unknown gitlab tool by default
+    facts:
+      tool_name: delete_repository
+    expect:
+      decision: deny
+      matched_rules: ["policy.default"]
