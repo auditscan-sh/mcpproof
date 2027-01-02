@@ -1,0 +1,43 @@
+cases:
+  - name: allow customer lookup read
+    facts:
+      tool_name: list_customers
+    expect:
+      decision: allow
+      matched_rules: ["allow-stripe-reads"]
+  - name: allow payment intents read
+    facts:
+      tool_name: list_payment_intents
+    expect:
+      decision: allow
+      matched_rules: ["allow-stripe-reads"]
+  - name: approve payment link creation
+    facts:
+      tool_name: create_payment_link
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-stripe-writes"]
+  - name: approve invoice finalization
+    facts:
+      tool_name: finalize_invoice
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-stripe-writes"]
+  - name: deny refund creation
+    facts:
+      tool_name: create_refund
+    expect:
+      decision: deny
+      matched_rules: ["deny-stripe-refunds-and-cancellations"]
+  - name: deny subscription cancellation
+    facts:
+      tool_name: cancel_subscription
+    expect:
+      decision: deny
+      matched_rules: ["deny-stripe-refunds-and-cancellations"]
+  - name: deny unknown stripe tool by default
+    facts:
+      tool_name: create_payout
+    expect:
+      decision: deny
+      matched_rules: ["policy.default"]
