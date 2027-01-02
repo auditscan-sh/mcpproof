@@ -1,0 +1,59 @@
+# Starter policy: GitLab MCP server (restrict project/group scope and PAT permissions before use)
+# Upstream server: modelcontextprotocol/servers src/gitlab (@modelcontextprotocol/server-gitlab v2025.4.8)
+schema: mcpproof/policy/v1
+policy_version: 1
+name: starter-gitlab
+defaults:
+  decision: deny
+  on_error: deny
+  on_ledger_failure: deny
+egress:
+  allow_hosts: ["gitlab.com"]
+  deny_private_ranges: true
+  deny_link_previews: true
+  deny_shell_redirects: true
+secrets:
+  registry_id: local
+  registry_digest: auto
+  value_ref_mode: opaque_id
+tools:
+  search_repositories: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  get_file_contents: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  get_issue: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_issues: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  get_merge_request: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  get_merge_request_diffs: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_merge_requests: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_commits: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  get_commit: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  get_commit_diff: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  create_or_update_file: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  push_files: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_issue: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  update_issue: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_issue_note: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_merge_request: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  update_merge_request: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_merge_request_thread: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_branch: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  merge_merge_request: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_repository: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  fork_repository: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  delete_issue: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+approvals:
+  scope: call
+  default_ttl_seconds: 300
+  require_local_method: "tty:local-user"
+rules:
+  - id: deny-gitlab-destructive-and-repo-creation
+    when: 'facts.tool_name in ["delete_issue", "merge_merge_request", "create_repository", "fork_repository"]'
+    decision: deny
+    reason: merging MRs, creating/forking repositories, and deleting issues are disabled in the starter profile
+  - id: allow-gitlab-reads
+    when: 'facts.tool_name in ["search_repositories", "get_file_contents", "get_issue", "list_issues", "get_merge_request", "get_merge_request_diffs", "list_merge_requests", "list_commits", "get_commit", "get_commit_diff"]'
+    decision: allow
+    reason: read-only GitLab repository, file, issue, commit, and merge request queries
+  - id: approve-gitlab-writes
+    when: 'facts.tool_name in ["create_or_update_file", "push_files", "create_issue", "update_issue", "create_issue_note", "create_merge_request", "update_merge_request", "create_merge_request_thread", "create_branch"]'
+    decision: require_approval
+    reason: GitLab branch, file, issue, and merge request writes require local approval
