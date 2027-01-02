@@ -1,0 +1,43 @@
+cases:
+  - name: allow list tables read
+    facts:
+      tool_name: list_tables
+    expect:
+      decision: allow
+      matched_rules: ["allow-supabase-reads"]
+  - name: allow list projects read
+    facts:
+      tool_name: list_projects
+    expect:
+      decision: allow
+      matched_rules: ["allow-supabase-reads"]
+  - name: approve execute sql
+    facts:
+      tool_name: execute_sql
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-supabase-sql-and-deploys"]
+  - name: approve apply migration
+    facts:
+      tool_name: apply_migration
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-supabase-sql-and-deploys"]
+  - name: deny key retrieval
+    facts:
+      tool_name: get_anon_key
+    expect:
+      decision: deny
+      matched_rules: ["deny-supabase-keys-and-destructive-admin"]
+  - name: deny branch deletion
+    facts:
+      tool_name: delete_branch
+    expect:
+      decision: deny
+      matched_rules: ["deny-supabase-keys-and-destructive-admin"]
+  - name: deny unknown supabase tool by default
+    facts:
+      tool_name: delete_project
+    expect:
+      decision: deny
+      matched_rules: ["policy.default"]
