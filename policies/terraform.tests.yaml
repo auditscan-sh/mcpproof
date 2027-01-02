@@ -1,0 +1,43 @@
+cases:
+  - name: allow search provider docs
+    facts:
+      tool_name: search_provider_docs
+    expect:
+      decision: allow
+      matched_rules: ["allow-terraform-registry-and-plan-reads"]
+  - name: allow get plan details
+    facts:
+      tool_name: get_plan_details
+    expect:
+      decision: allow
+      matched_rules: ["allow-terraform-registry-and-plan-reads"]
+  - name: approve create run
+    facts:
+      tool_name: create_run
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-terraform-state-reads-and-writes"]
+  - name: approve get state version
+    facts:
+      tool_name: get_state_version
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-terraform-state-reads-and-writes"]
+  - name: deny action run apply
+    facts:
+      tool_name: action_run
+    expect:
+      decision: deny
+      matched_rules: ["deny-terraform-apply-unlock-and-deletes"]
+  - name: deny force unlock workspace
+    facts:
+      tool_name: force_unlock_workspace
+    expect:
+      decision: deny
+      matched_rules: ["deny-terraform-apply-unlock-and-deletes"]
+  - name: deny unknown terraform tool by default
+    facts:
+      tool_name: terraform_destroy
+    expect:
+      decision: deny
+      matched_rules: ["policy.default"]
