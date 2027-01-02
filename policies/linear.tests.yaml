@@ -1,0 +1,43 @@
+cases:
+  - name: allow list issues read
+    facts:
+      tool_name: list_issues
+    expect:
+      decision: allow
+      matched_rules: ["allow-linear-reads"]
+  - name: allow get project read
+    facts:
+      tool_name: get_project
+    expect:
+      decision: allow
+      matched_rules: ["allow-linear-reads"]
+  - name: approve create issue
+    facts:
+      tool_name: create_issue
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-linear-writes"]
+  - name: approve save issue mutation
+    facts:
+      tool_name: save_issue
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-linear-writes"]
+  - name: deny archive issue
+    facts:
+      tool_name: archive_issue
+    expect:
+      decision: deny
+      matched_rules: ["deny-linear-deletes-and-user-directory"]
+  - name: deny user directory listing
+    facts:
+      tool_name: list_users
+    expect:
+      decision: deny
+      matched_rules: ["deny-linear-deletes-and-user-directory"]
+  - name: deny unknown linear tool by default
+    facts:
+      tool_name: delete_team
+    expect:
+      decision: deny
+      matched_rules: ["policy.default"]

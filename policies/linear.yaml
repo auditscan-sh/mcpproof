@@ -1,0 +1,62 @@
+# Starter policy: Linear MCP server (scope workspace/team permissions before use)
+# Upstream server: Linear official MCP server (https://mcp.linear.app/mcp, @linear/mcp v1.0.0)
+schema: mcpproof/policy/v1
+policy_version: 1
+name: starter-linear
+defaults:
+  decision: deny
+  on_error: deny
+  on_ledger_failure: deny
+egress:
+  allow_hosts: ["api.linear.app", "mcp.linear.app"]
+  deny_private_ranges: true
+  deny_link_previews: true
+  deny_shell_redirects: true
+secrets:
+  registry_id: local
+  registry_digest: auto
+  value_ref_mode: opaque_id
+tools:
+  list_issues: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  get_issue: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_my_issues: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_comments: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_projects: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  get_project: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_teams: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  get_team: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_cycles: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_issue_statuses: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_issue_labels: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_documents: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  get_document: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  search_documentation: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  create_issue: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  update_issue: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  save_issue: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_comment: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_project: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  update_project: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  save_project: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_issue_label: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  list_users: {effect: read, privileged: true, require_approval_when_untrusted: true}
+  get_user: {effect: read, privileged: true, require_approval_when_untrusted: true}
+  delete_issue: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+  archive_issue: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+approvals:
+  scope: call
+  default_ttl_seconds: 300
+  require_local_method: "tty:local-user"
+rules:
+  - id: deny-linear-deletes-and-user-directory
+    when: 'facts.tool_name in ["delete_issue", "archive_issue", "list_users", "get_user"]'
+    decision: deny
+    reason: issue deletion/archival and workspace user enumeration are disabled in the starter profile
+  - id: allow-linear-reads
+    when: 'facts.tool_name in ["list_issues", "get_issue", "list_my_issues", "list_comments", "list_projects", "get_project", "list_teams", "get_team", "list_cycles", "list_issue_statuses", "list_issue_labels", "list_documents", "get_document", "search_documentation"]'
+    decision: allow
+    reason: read-only Linear issue, project, team, cycle, and documentation queries
+  - id: approve-linear-writes
+    when: 'facts.tool_name in ["create_issue", "update_issue", "save_issue", "create_comment", "create_project", "update_project", "save_project", "create_issue_label"]'
+    decision: require_approval
+    reason: creating or modifying Linear issues, comments, projects, and labels requires local approval
