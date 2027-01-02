@@ -1,0 +1,37 @@
+cases:
+  - name: allow channels list read
+    facts:
+      tool_name: channels_list
+    expect:
+      decision: allow
+      matched_rules: ["allow-slack-reads"]
+  - name: allow conversations history read
+    facts:
+      tool_name: conversations_history
+    expect:
+      decision: allow
+      matched_rules: ["allow-slack-reads"]
+  - name: approve conversations add message
+    facts:
+      tool_name: conversations_add_message
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-slack-messages-reactions-and-attachments"]
+  - name: approve reactions remove
+    facts:
+      tool_name: reactions_remove
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-slack-messages-reactions-and-attachments"]
+  - name: deny usergroups users update
+    facts:
+      tool_name: usergroups_users_update
+    expect:
+      decision: deny
+      matched_rules: ["deny-slack-usergroup-mutations-and-bulk-clear"]
+  - name: deny unknown slack tool by default
+    facts:
+      tool_name: chat_delete
+    expect:
+      decision: deny
+      matched_rules: ["policy.default"]
