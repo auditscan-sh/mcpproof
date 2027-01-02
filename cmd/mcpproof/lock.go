@@ -249,4 +249,5 @@ Flags:
 
 Without --yes, approval is read from an interactive terminal.
 `, defaultLockPath, mcpclient.DefaultTimeout)
+	writeHelpFooter(w)
 }

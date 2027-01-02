@@ -224,6 +224,7 @@ Flags:
   --force           Overwrite --out if it exists
   -h, --help        Show this help
 `)
+	writeHelpFooter(w)
 }
 
 func runExportBundle(args []string, stdout, stderr io.Writer) int {
@@ -418,6 +419,7 @@ Flags:
   --force                    Overwrite --out if it exists
   -h, --help                 Show this help
 `)
+	writeHelpFooter(w)
 }
 
 func safeBundleName(name string) bool {

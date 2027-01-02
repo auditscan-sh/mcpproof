@@ -195,6 +195,7 @@ Flags:
 Without a pinned checkpoint, integrity and order are checked but truncation
 cannot be detected (no_anti_truncation_without_pinned_checkpoint).
 `)
+	writeHelpFooter(w)
 }
 
 type checkpointPinResult struct {
@@ -324,6 +325,7 @@ Flags:
   --json           Print one JSON result object
   -h, --help       Show this help
 `)
+	writeHelpFooter(w)
 }
 
 func runReplay(args []string, stdout, stderr io.Writer) int {
@@ -584,4 +586,5 @@ Flags:
   --json            Print one JSON result object
   -h, --help        Show this help
 `)
+	writeHelpFooter(w)
 }

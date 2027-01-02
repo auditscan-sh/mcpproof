@@ -356,6 +356,7 @@ Subcommands:
 
 Run "mcpproof policy <subcommand> --help" for details.
 `)
+	writeHelpFooter(w)
 }
 
 func writePolicyInitUsage(w io.Writer) {
@@ -374,6 +375,7 @@ Flags:
   --force             Overwrite --out if it exists
   -h, --help          Show this help
 `)
+	writeHelpFooter(w)
 }
 
 func writePolicyPackUsage(w io.Writer) {
@@ -389,6 +391,7 @@ Subcommands:
 
 Run "mcpproof policy pack <subcommand> --help" for details.
 `)
+	writeHelpFooter(w)
 }
 
 func writePolicyPackPullUsage(w io.Writer) {
@@ -416,6 +419,7 @@ Flags:
   --force              Overwrite --out if it exists
   -h, --help           Show this help
 `, defaultPackCacheDir)
+	writeHelpFooter(w)
 }
 
 func runPolicyPackPolicy(args []string, stdout, stderr io.Writer) int {
@@ -508,6 +512,7 @@ Flags:
   --force             Overwrite --out if it exists
   -h, --help          Show this help
 `)
+	writeHelpFooter(w)
 }
 
 func writePolicyPackVerifyUsage(w io.Writer) {
@@ -522,6 +527,7 @@ Flags:
   --public-key FILE   Trusted Ed25519 public key file (PEM, base64, or hex; required)
   -h, --help          Show this help
 `)
+	writeHelpFooter(w)
 }
 
 func writePolicyPackListUsage(w io.Writer) {
@@ -535,4 +541,5 @@ Flags:
   --public-key FILE   Trusted Ed25519 public key file (PEM, base64, or hex; required)
   -h, --help          Show this help
 `)
+	writeHelpFooter(w)
 }

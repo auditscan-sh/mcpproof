@@ -6,6 +6,14 @@ Exit codes: `0` success (and no drift for `verify`), `1` runtime failure or drif
 
 A distroless image can be built with `docker build -t mcpproof .`. It contains only the binary, so it can run `version` and `verify --no-live`; use a derivative image with the needed runtime to launch real servers.
 
+## doctor
+
+```text
+mcpproof doctor [--home DIR] [--project DIR] [--json]
+```
+
+Read-only diagnostic for a new machine or project: checks local MCP client configs, counts configured and wrapped servers and reported issues, inspects whether `mcp.lock`, `policy.yaml` and `.mcpproof` exist, and prints concrete next steps. It never executes a server or writes files. `--json` prints the same data as one object with `configs`, `totals`, `issue_counts`, `project_state`, `result` and `next_steps`.
+
 ## lock
 
 ```text
@@ -95,7 +103,7 @@ Read-only discovery of local MCP client configurations. It never starts servers,
 
 `<project>/.mcp.json` is shared by `claude-code` and `copilot`; a full inventory reports that file once under `claude-code`, while `--client copilot` reports it under `copilot`. Missing files are listed as `skipped` in JSON; unreadable or malformed files (and malformed individual entries) are skipped with a warning on stderr and do not fail the inventory. Individual entries with neither a command nor a URL are skipped. `codex` TOML is parsed by a minimal read-only parser for `[mcp_servers.<name>]` tables, strings, string arrays, and inline tables.
 
-Human output prints one block per server plus totals. `--json` prints one object with `ok`, `home`, `project`, `servers[]`, `skipped[]` (`client`, `path`, optional `name`, `reason`), and `totals` (`total_servers`, `stdio_servers`, `remote_servers`, `wrapped_servers`, `unwrapped_servers`). Each server entry has `client`, `name`, `source`, `transport` (`stdio` or `http`), `command`/`args` or `url`, `env_keys` (names only), `header_names` (names only), `wrapped`, and `issues`. Environment/header values are never printed; URL userinfo and secret-like query parameters, and values following secret-like CLI flags (for example `--api-key`, `--token`, `--password`, `--secret`, `--auth`), are redacted as `REDACTED` in both human and JSON output.
+Human output prints one block per server plus totals. When no servers are found, it lists readable configs, checked paths and suggested next steps. `--json` prints one object with `ok`, `home`, `project`, `configs[]` (`client`, `path`, `servers`), `servers[]`, `skipped[]` (`client`, `path`, optional `name`, `reason`), and `totals` (`total_servers`, `stdio_servers`, `remote_servers`, `wrapped_servers`, `unwrapped_servers`). Each server entry has `client`, `name`, `source`, `transport` (`stdio` or `http`), `command`/`args` or `url`, `env_keys` (names only), `header_names` (names only), `wrapped`, and `issues`. Environment/header values are never printed; URL userinfo and secret-like query parameters, and values following secret-like CLI flags (for example `--api-key`, `--token`, `--password`, `--secret`, `--auth`), are redacted as `REDACTED` in both human and JSON output.
 
 `wrapped` is true when a stdio command's basename is `mcpproof`/`mcpproof.exe` and its args include `wrap`. Issues:
 
@@ -373,14 +381,15 @@ mcpproof policy pack policy --pack PATH --public-key PATH [--out PATH] [--force]
 - `policy pack verify` verifies a local `mcpproof/policy-pack/v1` JSON file. `policy pack list` lists verified packs in a directory. `policy pack policy` verifies a signed `skill-policy` pack and extracts its checked `mcpproof/skill-policy/v1` policy document (stdout or `--out`) for local review or for the OpenCode guard plugin's `skillPolicyFile` option.
 - Pack schemas: `mcpproof/policy-pack/v1`, `mcpproof/skill-policy/v1`, `mcpproof/policy/v1`. Downloaded packs never auto-allow: `defaults.decision: allow`, per-capability `allow`, non-empty egress allowlists, and unknown verdicts are rejected; local overrides win, and expired/revoked packs are not served as active. See `docs/AUDITSCAN_API.md` and `internal/policypack/README.md` for exact wire fields, live production fixtures, and compatibility aliases.
 
-## version and help
+## version, about and help
 
 ```text
+mcpproof about [--json]
 mcpproof version [--json]
 mcpproof help [command]
 ```
 
-`version --json` prints `name`, `version`, `go`, `os` and `arch`.
+`about` prints the project description, version/platform, author (`AuditScan.sh`), website (`https://auditscan.sh`), source URL, Apache-2.0 license and copyright. `about --json` prints the same metadata as one object. `version` prints the binary version plus author, website, license and source lines; `version --json` adds `name`, `version`, `go`, `os`, `arch`, `product`, `description`, `author`, `url`, `source`, `license`, `license_url` and `copyright`. `-v` / `--version` are aliases for `version`.
 
 ## CI
 

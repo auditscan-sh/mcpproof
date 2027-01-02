@@ -123,4 +123,5 @@ Flags:
   --json             Print one JSON result object to stdout
   -h, --help         Show this help
 `)
+	writeHelpFooter(w)
 }

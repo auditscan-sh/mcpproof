@@ -56,6 +56,12 @@ type inventorySkipped struct {
 	Reason string `json:"reason"`
 }
 
+type inventoryConfig struct {
+	Client  string `json:"client"`
+	Path    string `json:"path"`
+	Servers int    `json:"servers"`
+}
+
 type inventoryTotals struct {
 	TotalServers     int `json:"total_servers"`
 	StdioServers     int `json:"stdio_servers"`
@@ -69,6 +75,7 @@ type inventoryReport struct {
 	Home    string             `json:"home,omitempty"`
 	Project string             `json:"project,omitempty"`
 	Client  string             `json:"client,omitempty"`
+	Configs []inventoryConfig  `json:"configs"`
 	Servers []inventoryServer  `json:"servers"`
 	Skipped []inventorySkipped `json:"skipped"`
 	Totals  inventoryTotals    `json:"totals"`
@@ -973,6 +980,7 @@ func runInventory(args []string, stdout, stderr io.Writer) int {
 	report := inventoryReport{
 		OK:      true,
 		Client:  client,
+		Configs: []inventoryConfig{},
 		Servers: []inventoryServer{},
 		Skipped: []inventorySkipped{},
 	}
@@ -1032,9 +1040,11 @@ func runInventory(args []string, stdout, stderr io.Writer) int {
 				report.Skipped = append(report.Skipped, skip)
 				fmt.Fprintf(stderr, "mcpproof: inventory: warning: %s: %s: server %q skipped: %s\n", c, p, skip.Name, skip.Reason)
 			}
+			before := len(report.Servers)
 			for _, s := range parsedCfg.servers {
 				report.Servers = append(report.Servers, inventoryEntry(c, p, s))
 			}
+			report.Configs = append(report.Configs, inventoryConfig{Client: c, Path: p, Servers: len(report.Servers) - before})
 		}
 	}
 
@@ -1053,7 +1063,24 @@ func runInventory(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if client != "" && readable == 0 {
-		return fail(fmt.Errorf("no config found for client %q", client))
+		if asJSON {
+			return fail(fmt.Errorf("no config found for client %q", client))
+		}
+		errMsg := fmt.Sprintf("no config found for client %q", client)
+		report.OK = false
+		report.Error = errMsg
+		fmt.Fprintf(stderr, "mcpproof: inventory: %s\n", errMsg)
+		fmt.Fprintln(stderr, "checked:")
+		for _, s := range report.Skipped {
+			if s.Client == client {
+				fmt.Fprintf(stderr, "  %s (%s)\n", s.Path, s.Reason)
+			}
+		}
+		fmt.Fprintln(stderr, "next steps:")
+		fmt.Fprintf(stderr, "  - Open or install the client once so it creates its config, then rerun this command.\n")
+		fmt.Fprintf(stderr, "  - Use a config at another path with: mcpproof adopt --client %s --config PATH\n", client)
+		fmt.Fprintln(stderr, "  - No client config? Gate a server directly with \"mcpproof lock\" and \"mcpproof wrap\".")
+		return exitFailure
 	}
 
 	if asJSON {
@@ -1072,6 +1099,27 @@ func writeInventoryHuman(w io.Writer, report inventoryReport) {
 	fmt.Fprintf(w, "project: %s\n", report.Project)
 	if len(report.Servers) == 0 {
 		fmt.Fprintln(w, "no MCP servers found")
+		if len(report.Configs) > 0 {
+			fmt.Fprintf(w, "configs found: %d\n", len(report.Configs))
+			for _, c := range report.Configs {
+				fmt.Fprintf(w, "  %s  %s  (%d server(s))\n", c.Client, c.Path, c.Servers)
+			}
+		}
+		if len(report.Skipped) > 0 {
+			fmt.Fprintf(w, "checked %d config path(s) or entry(s):\n", len(report.Skipped))
+			for _, s := range report.Skipped {
+				if s.Name != "" {
+					fmt.Fprintf(w, "  %s  %s  server %q: %s\n", s.Client, s.Path, s.Name, s.Reason)
+				} else {
+					fmt.Fprintf(w, "  %s  %s  (%s)\n", s.Client, s.Path, s.Reason)
+				}
+			}
+		}
+		fmt.Fprintln(w, "next steps:")
+		fmt.Fprintln(w, "  - Open or install a supported MCP client so it creates a config, then run this command again.")
+		fmt.Fprintln(w, "  - Working in a project? Run from that directory or add --project DIR.")
+		fmt.Fprintln(w, "  - Already have a config? Preview adoption with: mcpproof adopt --client NAME --config PATH")
+		fmt.Fprintln(w, "  - No client config? Gate a stdio server directly with mcpproof lock and mcpproof wrap.")
 	}
 	for _, s := range report.Servers {
 		state := "unwrapped"
@@ -1097,7 +1145,7 @@ func writeInventoryHuman(w io.Writer, report inventoryReport) {
 			fmt.Fprintln(w, "  issues: none")
 		}
 	}
-	if n := len(report.Skipped); n > 0 {
+	if n := len(report.Skipped); n > 0 && len(report.Servers) > 0 {
 		fmt.Fprintf(w, "skipped: %d candidate config path(s) or entries (use --json for details)\n", n)
 	}
 	t := report.Totals
@@ -1147,7 +1195,15 @@ Issues:
   plaintext_secret_env   Secret-like env var name has a non-empty value
   plaintext_secret_header  Secret-like HTTP header has a non-empty value
 
-With --client, exit status is 1 when no readable config is found for that
-client. Discovery across all clients exits 0 even when no configs exist.
+Examples:
+  mcpproof inventory
+  mcpproof inventory --client claude-desktop
+  mcpproof inventory --project C:\work\app --json
+
+When no servers are found, human output lists the paths that were checked and
+suggested next steps. With --client, exit status is 1 when no readable config
+is found for that client. Discovery across all clients exits 0 even when no
+configs exist.
 `)
+	writeHelpFooter(w)
 }
