@@ -1,0 +1,54 @@
+# Starter policy: Stripe MCP server (restrict API keys and live mode before use)
+# Upstream server: stripe/agent-toolkit (@stripe/mcp v0.7.13 / hosted mcp.stripe.com)
+schema: mcpproof/policy/v1
+policy_version: 1
+name: starter-stripe
+defaults:
+  decision: deny
+  on_error: deny
+  on_ledger_failure: deny
+egress:
+  allow_hosts: ["api.stripe.com", "mcp.stripe.com"]
+  deny_private_ranges: true
+  deny_link_previews: true
+  deny_shell_redirects: true
+secrets:
+  registry_id: local
+  registry_digest: auto
+  value_ref_mode: opaque_id
+tools:
+  list_customers: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_products: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_prices: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_invoices: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_payment_intents: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  list_subscriptions: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  retrieve_balance: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  search_documentation: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  create_customer: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_product: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_price: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_payment_link: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_invoice: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_invoice_item: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  finalize_invoice: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  update_subscription: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  create_refund: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  cancel_subscription: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+approvals:
+  scope: call
+  default_ttl_seconds: 300
+  require_local_method: "tty:local-user"
+rules:
+  - id: deny-stripe-refunds-and-cancellations
+    when: 'facts.tool_name in ["create_refund", "cancel_subscription"]'
+    decision: deny
+    reason: refunds and subscription cancellations are disabled in the starter profile
+  - id: allow-stripe-reads
+    when: 'facts.tool_name in ["list_customers", "list_products", "list_prices", "list_invoices", "list_payment_intents", "list_subscriptions", "retrieve_balance", "search_documentation"]'
+    decision: allow
+    reason: read-only Stripe lookups
+  - id: approve-stripe-writes
+    when: 'facts.tool_name in ["create_customer", "create_product", "create_price", "create_payment_link", "create_invoice", "create_invoice_item", "finalize_invoice", "update_subscription"]'
+    decision: require_approval
+    reason: Stripe billing and customer mutations require local approval
