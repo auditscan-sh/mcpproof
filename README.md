@@ -26,7 +26,7 @@ On top of that: CEL rules, cumulative `limits[]`, argument facts, session histor
 
 ## Demo
 
-Try the local, synthetic [MCPProof demo](https://github.com/auditscan-sh/mcpproof-demo-support): a scripted support-agent run that shows the gate blocking injected calls, approving a legitimate refund, and producing signed receipts you can verify offline. Prebuilt Linux, macOS and Windows archives are on the [demo releases page](https://github.com/auditscan-sh/mcpproof-demo-support/releases/latest); no Go, Node or npm install is needed to run the demo.
+Try the local, synthetic [MCPProof demo](https://github.com/auditscan-sh/mcpproof-demo-support): a scripted support-agent run that shows the gate blocking injected calls, approving a legitimate refund, and producing signed receipts you can verify offline. See the [hosted sample report](https://auditscan.sh/guides/mcpproof-demo.html) for the output, or download a prebuilt archive from the [demo releases page](https://github.com/auditscan-sh/mcpproof-demo-support/releases/latest); no Go, Node or npm install is needed to run the demo.
 
 ## Install
 
