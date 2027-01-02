@@ -1,0 +1,43 @@
+cases:
+  - name: allow list containers read
+    facts:
+      tool_name: list_containers
+    expect:
+      decision: allow
+      matched_rules: ["allow-docker-reads"]
+  - name: allow fetch container logs
+    facts:
+      tool_name: fetch_container_logs
+    expect:
+      decision: allow
+      matched_rules: ["allow-docker-reads"]
+  - name: approve stop container
+    facts:
+      tool_name: stop_container
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-docker-lifecycle-and-pulls"]
+  - name: approve pull image
+    facts:
+      tool_name: pull_image
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-docker-lifecycle-and-pulls"]
+  - name: deny run container
+    facts:
+      tool_name: run_container
+    expect:
+      decision: deny
+      matched_rules: ["deny-docker-run-build-and-removals"]
+  - name: deny remove volume
+    facts:
+      tool_name: remove_volume
+    expect:
+      decision: deny
+      matched_rules: ["deny-docker-run-build-and-removals"]
+  - name: deny unknown docker tool by default
+    facts:
+      tool_name: exec_container
+    expect:
+      decision: deny
+      matched_rules: ["policy.default"]
