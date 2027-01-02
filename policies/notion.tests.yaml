@@ -1,0 +1,43 @@
+cases:
+  - name: allow workspace search
+    facts:
+      tool_name: API-post-search
+    expect:
+      decision: allow
+      matched_rules: ["allow-notion-reads"]
+  - name: allow retrieve page
+    facts:
+      tool_name: API-retrieve-a-page
+    expect:
+      decision: allow
+      matched_rules: ["allow-notion-reads"]
+  - name: approve page update
+    facts:
+      tool_name: API-patch-page
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-notion-writes"]
+  - name: approve append block children
+    facts:
+      tool_name: API-patch-block-children
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-notion-writes"]
+  - name: deny delete block
+    facts:
+      tool_name: API-delete-a-block
+    expect:
+      decision: deny
+      matched_rules: ["deny-notion-delete-and-user-directory"]
+  - name: deny workspace user listing
+    facts:
+      tool_name: API-get-users
+    expect:
+      decision: deny
+      matched_rules: ["deny-notion-delete-and-user-directory"]
+  - name: deny unknown notion tool by default
+    facts:
+      tool_name: API-delete-workspace
+    expect:
+      decision: deny
+      matched_rules: ["policy.default"]
