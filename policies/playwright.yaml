@@ -1,0 +1,86 @@
+# Starter policy: Playwright MCP server (add target test hosts to egress.allow_hosts before use)
+# Upstream server: microsoft/playwright-mcp v0.0.88 (commit 9e479f69ec6e)
+schema: mcpproof/policy/v1
+policy_version: 1
+name: starter-playwright
+defaults:
+  decision: deny
+  on_error: deny
+  on_ledger_failure: deny
+egress:
+  allow_hosts: []
+  deny_private_ranges: true
+  deny_link_previews: true
+  deny_shell_redirects: true
+secrets:
+  registry_id: local
+  registry_digest: auto
+  value_ref_mode: opaque_id
+tools:
+  browser_navigate: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_navigate_back: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_snapshot: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_take_screenshot: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_console_messages: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_network_requests: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_network_request: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_find: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_get_config: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_tabs: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_wait_for: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_verify_element_visible: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_verify_list_visible: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_verify_text_visible: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_verify_value: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  browser_click: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_hover: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_type: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_press_key: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_fill_form: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_select_option: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_drag: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_drop: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_handle_dialog: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_resize: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_close: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_cookie_get: {effect: read, privileged: true, require_approval_when_untrusted: true}
+  browser_cookie_list: {effect: read, privileged: true, require_approval_when_untrusted: true}
+  browser_cookie_set: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_cookie_delete: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+  browser_cookie_clear: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+  browser_localstorage_get: {effect: read, privileged: true, require_approval_when_untrusted: true}
+  browser_localstorage_list: {effect: read, privileged: true, require_approval_when_untrusted: true}
+  browser_localstorage_set: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_localstorage_delete: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+  browser_localstorage_clear: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+  browser_sessionstorage_get: {effect: read, privileged: true, require_approval_when_untrusted: true}
+  browser_sessionstorage_list: {effect: read, privileged: true, require_approval_when_untrusted: true}
+  browser_sessionstorage_set: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_sessionstorage_delete: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+  browser_sessionstorage_clear: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+  browser_storage_state: {effect: read, privileged: true, require_approval_when_untrusted: true}
+  browser_evaluate: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_run_code_unsafe: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_file_upload: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_pdf_save: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_set_storage_state: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_route: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_unroute: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  browser_network_state_set: {effect: write, privileged: true, require_approval_when_untrusted: true}
+approvals:
+  scope: call
+  default_ttl_seconds: 300
+  require_local_method: "tty:local-user"
+rules:
+  - id: deny-playwright-code-files-and-routing
+    when: 'facts.tool_name in ["browser_evaluate", "browser_run_code_unsafe", "browser_file_upload", "browser_pdf_save", "browser_set_storage_state", "browser_route", "browser_unroute", "browser_network_state_set"]'
+    decision: deny
+    reason: script evaluation, local file upload/export, storage overwrite, and request interception are disabled in the starter profile
+  - id: allow-playwright-reads
+    when: 'facts.tool_name in ["browser_navigate", "browser_navigate_back", "browser_snapshot", "browser_take_screenshot", "browser_console_messages", "browser_network_requests", "browser_network_request", "browser_find", "browser_get_config", "browser_tabs", "browser_wait_for", "browser_verify_element_visible", "browser_verify_list_visible", "browser_verify_text_visible", "browser_verify_value"]'
+    decision: allow
+    reason: navigation, accessibility snapshots, console/network inspection, and visibility checks
+  - id: approve-playwright-interactions-and-storage
+    when: 'facts.tool_name in ["browser_click", "browser_hover", "browser_type", "browser_press_key", "browser_fill_form", "browser_select_option", "browser_drag", "browser_drop", "browser_handle_dialog", "browser_resize", "browser_close", "browser_cookie_get", "browser_cookie_list", "browser_cookie_set", "browser_cookie_delete", "browser_cookie_clear", "browser_localstorage_get", "browser_localstorage_list", "browser_localstorage_set", "browser_localstorage_delete", "browser_localstorage_clear", "browser_sessionstorage_get", "browser_sessionstorage_list", "browser_sessionstorage_set", "browser_sessionstorage_delete", "browser_sessionstorage_clear", "browser_storage_state"]'
+    decision: require_approval
+    reason: interactive DOM input and cookie/storage access require local approval

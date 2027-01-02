@@ -1,0 +1,43 @@
+cases:
+  - name: allow browser snapshot read
+    facts:
+      tool_name: browser_snapshot
+    expect:
+      decision: allow
+      matched_rules: ["allow-playwright-reads"]
+  - name: allow browser navigate
+    facts:
+      tool_name: browser_navigate
+    expect:
+      decision: allow
+      matched_rules: ["allow-playwright-reads"]
+  - name: approve browser fill form
+    facts:
+      tool_name: browser_fill_form
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-playwright-interactions-and-storage"]
+  - name: approve browser cookie get
+    facts:
+      tool_name: browser_cookie_get
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-playwright-interactions-and-storage"]
+  - name: deny browser evaluate script
+    facts:
+      tool_name: browser_evaluate
+    expect:
+      decision: deny
+      matched_rules: ["deny-playwright-code-files-and-routing"]
+  - name: deny browser file upload
+    facts:
+      tool_name: browser_file_upload
+    expect:
+      decision: deny
+      matched_rules: ["deny-playwright-code-files-and-routing"]
+  - name: deny unknown playwright tool by default
+    facts:
+      tool_name: browser_install
+    expect:
+      decision: deny
+      matched_rules: ["policy.default"]
