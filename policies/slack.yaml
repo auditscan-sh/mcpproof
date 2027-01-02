@@ -1,0 +1,55 @@
+# Starter policy: Slack MCP server (restrict workspace/channel token scope before use)
+# Upstream server: korotovsky/slack-mcp-server v1.3.0 (commit b88c0de3f706)
+schema: mcpproof/policy/v1
+policy_version: 1
+name: starter-slack
+defaults:
+  decision: deny
+  on_error: deny
+  on_ledger_failure: deny
+egress:
+  allow_hosts: ["slack.com", "api.slack.com"]
+  deny_private_ranges: true
+  deny_link_previews: true
+  deny_shell_redirects: true
+secrets:
+  registry_id: local
+  registry_digest: auto
+  value_ref_mode: opaque_id
+tools:
+  channels_list: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  conversations_history: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  conversations_replies: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  conversations_search_messages: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  conversations_unreads: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  users_search: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  usergroups_list: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  usergroups_me: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  saved_list: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  attachment_get_data: {effect: read, privileged: true, require_approval_when_untrusted: true}
+  conversations_add_message: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  conversations_mark: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  reactions_add: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  reactions_remove: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+  saved_update: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  usergroups_create: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  usergroups_update: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  usergroups_users_update: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  saved_clear_completed: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+approvals:
+  scope: call
+  default_ttl_seconds: 300
+  require_local_method: "tty:local-user"
+rules:
+  - id: deny-slack-usergroup-mutations-and-bulk-clear
+    when: 'facts.tool_name in ["usergroups_create", "usergroups_update", "usergroups_users_update", "saved_clear_completed"]'
+    decision: deny
+    reason: workspace usergroup creation, membership updates, and bulk saved-item clearing are disabled in the starter profile
+  - id: allow-slack-reads
+    when: 'facts.tool_name in ["channels_list", "conversations_history", "conversations_replies", "conversations_search_messages", "conversations_unreads", "users_search", "usergroups_list", "usergroups_me", "saved_list"]'
+    decision: allow
+    reason: read-only Slack channel, thread, message search, and directory lookups
+  - id: approve-slack-messages-reactions-and-attachments
+    when: 'facts.tool_name in ["conversations_add_message", "conversations_mark", "reactions_add", "reactions_remove", "attachment_get_data", "saved_update"]'
+    decision: require_approval
+    reason: posting messages, changing reactions or read markers, and fetching attachments require local approval
