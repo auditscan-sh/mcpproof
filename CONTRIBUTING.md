@@ -16,7 +16,7 @@ Open an issue for anything that changes a schema, policy semantics, receipt form
 
 ## Checks
 
-> Run these before opening a PR. `validate_schemas.py` needs Python `jsonschema`; `fixture_smoke.py` needs Python 3.10+ and Node 20.
+> Run these before opening a PR. `validate_schemas.py` needs Python `jsonschema`; `fixture_smoke.py` needs Python 3.10+ and Node 22.
 
 ```sh
 go test ./...
