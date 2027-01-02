@@ -1,0 +1,45 @@
+cases:
+  - name: allow pods list read
+    facts:
+      tool_name: pods_list
+    expect:
+      decision: allow
+      matched_rules: ["allow-kubernetes-reads"]
+  - name: allow pods log read
+    facts:
+      tool_name: pods_log
+    expect:
+      decision: allow
+      matched_rules: ["allow-kubernetes-reads"]
+  - name: approve resources scale
+    facts:
+      tool_name: resources_scale
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-kubernetes-generic-resources-and-writes"]
+  - name: approve generic deployment get
+    facts:
+      tool_name: resources_get
+      argument_facts: { kind: Deployment }
+    expect:
+      decision: require_approval
+      matched_rules: ["approve-kubernetes-generic-resources-and-writes"]
+  - name: deny secret resource get
+    facts:
+      tool_name: resources_get
+      argument_facts: { kind: Secret }
+    expect:
+      decision: deny
+      matched_rules: ["deny-kubernetes-secret-kind"]
+  - name: deny pods exec
+    facts:
+      tool_name: pods_exec
+    expect:
+      decision: deny
+      matched_rules: ["deny-kubernetes-exec-deletes-and-kubeconfig"]
+  - name: deny unknown kubernetes tool by default
+    facts:
+      tool_name: port_forward
+    expect:
+      decision: deny
+      matched_rules: ["policy.default"]

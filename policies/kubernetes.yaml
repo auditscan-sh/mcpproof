@@ -1,0 +1,68 @@
+# Starter policy: Kubernetes MCP server (pin cluster API host in egress.allow_hosts before use)
+# Upstream server: containers/kubernetes-mcp-server v0.2.0 (commit 04c50dcf5ee1)
+# Note: generic resources_get/resources_list and helm_list can touch Kubernetes Secrets, so Secret
+# kinds are denied outright and generic resource/Helm queries are approval-gated rather than open reads.
+schema: mcpproof/policy/v1
+policy_version: 1
+name: starter-kubernetes
+defaults:
+  decision: deny
+  on_error: deny
+  on_ledger_failure: deny
+egress:
+  allow_hosts: []
+  deny_private_ranges: true
+  deny_link_previews: true
+  deny_shell_redirects: true
+secrets:
+  registry_id: local
+  registry_digest: auto
+  value_ref_mode: opaque_id
+tools:
+  configuration_contexts_list: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  events_list: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  namespaces_list: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  api_resources_list: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  pods_list: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  pods_list_in_namespace: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  pods_get: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  pods_log: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  pods_top: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  nodes_top: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  nodes_stats_summary: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  nodes_log: {effect: read, privileged: false, require_approval_when_untrusted: false}
+  resources_list: {effect: read, privileged: true, require_approval_when_untrusted: true}
+  resources_get: {effect: read, privileged: true, require_approval_when_untrusted: true}
+  helm_list: {effect: read, privileged: true, require_approval_when_untrusted: true}
+  resources_create_or_update: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  resources_scale: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  helm_install: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  configuration_view: {effect: read, privileged: true, require_approval_when_untrusted: true}
+  pods_exec: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  pods_run: {effect: write, privileged: true, require_approval_when_untrusted: true}
+  pods_delete: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+  resources_delete: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+  helm_uninstall: {effect: delete, privileged: true, require_approval_when_untrusted: true}
+approvals:
+  scope: call
+  default_ttl_seconds: 300
+  require_local_method: "tty:local-user"
+argument_facts:
+  kind: kind
+rules:
+  - id: deny-kubernetes-exec-deletes-and-kubeconfig
+    when: 'facts.tool_name in ["configuration_view", "pods_exec", "pods_run", "pods_delete", "resources_delete", "helm_uninstall"]'
+    decision: deny
+    reason: pod exec/run, resource/release deletions, and raw kubeconfig views are disabled in the starter profile
+  - id: deny-kubernetes-secret-kind
+    when: 'facts.tool_name in ["resources_get", "resources_list", "resources_create_or_update"] && "kind" in facts.argument_facts && facts.argument_facts.kind in ["Secret", "secret", "secrets"]'
+    decision: deny
+    reason: reading or writing Kubernetes Secret resources is disabled in the starter profile
+  - id: allow-kubernetes-reads
+    when: 'facts.tool_name in ["configuration_contexts_list", "events_list", "namespaces_list", "api_resources_list", "pods_list", "pods_list_in_namespace", "pods_get", "pods_log", "pods_top", "nodes_top", "nodes_stats_summary", "nodes_log"]'
+    decision: allow
+    reason: read-only Kubernetes pod, node, namespace, and event inspection
+  - id: approve-kubernetes-generic-resources-and-writes
+    when: 'facts.tool_name in ["resources_list", "resources_get", "helm_list", "resources_create_or_update", "resources_scale", "helm_install"]'
+    decision: require_approval
+    reason: generic resource queries, Server-Side Apply, scaling, and Helm operations require local approval
